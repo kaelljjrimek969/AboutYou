@@ -24,15 +24,6 @@ on:
           - keep
           - full
           - none
-      hz_mode:
-        description: "Timer frequency (HZ). 500 ditambah lewat patch Kconfig"
-        type: choice
-        default: "500"
-        options:
-          - "250"
-          - "300"
-          - "500"
-          - "1000"
       ksu_enable:
         description: "Integrasi KernelSU-Next"
         type: boolean
@@ -167,30 +158,6 @@ jobs:
           test -d drivers || { echo "Bukan di root source kernel: $(pwd)"; ls -la; exit 1; }
           curl -fLSs "https://raw.githubusercontent.com/${KSU_REPO}/${KSU_BRANCH}/kernel/setup.sh" | bash -s ${KSU_REF}
           ls -la
-
-      - name: Tambah opsi timer HZ 500
-        run: |
-          python3 - <<'PY'
-          p = "kernel/Kconfig.hz"
-          try:
-              s = open(p).read()
-          except FileNotFoundError:
-              print("::warning::HZ_500: kernel/Kconfig.hz tidak ada (dilewati)"); raise SystemExit
-          if "config HZ_500" in s:
-              print("HZ_500 sudah ada di source, tidak perlu patch"); raise SystemExit
-          blk = ("\tconfig HZ_500\n"
-                 "\t\tbool \"500 HZ\"\n"
-                 "\thelp\n"
-                 "\t  500 Hz is a compromise between 300 Hz and 1000 Hz.\n\n")
-          a = "\tconfig HZ_1000\n"
-          b = "\tdefault 1000 if HZ_1000\n"
-          if a not in s or b not in s:
-              print("::warning::HZ_500: marker Kconfig.hz tidak ketemu (dilewati)"); raise SystemExit
-          s = s.replace(a, blk + a, 1).replace(b, "\tdefault 500 if HZ_500\n" + b, 1)
-          open(p, "w").write(s)
-          print("OK opsi HZ_500 ditambahkan ke kernel/Kconfig.hz")
-          PY
-          grep -n "HZ_500\|HZ_1000" kernel/Kconfig.hz || true
 
       - name: Tambah governor Kaelltzyy
         run: |
@@ -602,15 +569,8 @@ jobs:
           fi
           scripts/config --file out/.config -e COMPACTION
 
-          # Timer frequency (pilihan hz_mode; 500 lewat opsi HZ_500 hasil patch Kconfig.hz)
-          HZ_VAL="${{ inputs.hz_mode }}"
-          if [ "$HZ_VAL" = "500" ] && ! grep -q "config HZ_500" kernel/Kconfig.hz; then
-            echo "::warning::HZ_500 tidak ada di Kconfig.hz, fallback ke 1000"
-            HZ_VAL=1000
-          fi
-          scripts/config --file out/.config -d HZ_100 -d HZ_250 -d HZ_300 -d HZ_500 -d HZ_1000 \
-            -e "HZ_${HZ_VAL}" --set-val HZ "${HZ_VAL}"
-          echo "Timer HZ: ${HZ_VAL}"
+          # Timer frequency 1000 Hz
+          scripts/config --file out/.config -d HZ_100 -d HZ_250 -d HZ_300 -e HZ_1000 --set-val HZ 1000
 
           # Uclamp (boost task game dari user-space)
           scripts/config --file out/.config -e UCLAMP_TASK -e UCLAMP_TASK_GROUP
