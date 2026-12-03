@@ -40,16 +40,12 @@ on:
         description: "Matikan EAS (hanya berlaku kalau brutal_tuning nyala). Default mati = EAS tetap nyala"
         type: boolean
         default: false
-      thp_off:
-        description: "Matikan Transparent Hugepage"
+      sugov_tune:
+        description: "Schedutil rate limit: naik cepat, turun pelan (patch kode, risiko rendah)"
         type: boolean
         default: true
-      hardening_off:
-        description: "Matikan hardening ringan (SLAB freelist, usercopy, FORTIFY). Matikan kalau bootloop"
-        type: boolean
-        default: false
       tcp_fastopen:
-        description: "TCP Fast Open default client+server"
+        description: "TCP Fast Open default client+server (patch kode, risiko rendah)"
         type: boolean
         default: true
       cpu_flags:
@@ -60,28 +56,24 @@ on:
           - none
           - mtune
           - mcpu
-      polly_inline:
-        description: "Polly + inline agresif (build lebih lama, boros RAM, rawan crash)"
-        type: boolean
-        default: false
-      sugov_tune:
-        description: "Schedutil rate limit: naik cepat, turun pelan"
-        type: boolean
-        default: true
-      io_tune:
-        description: "I/O: aktifkan mq-deadline, matikan blk throttling"
-        type: boolean
-        default: true
-      debug_off:
-        description: "Matikan overhead ringan (SCHED_AUTOGROUP, PRINTK_TIME)"
-        type: boolean
-        default: true
       alloc_tune:
         description: "Allocator: SLUB cpu partial, slab merge, COMPAT_BRK off (efek kecil)"
         type: boolean
-        default: true
+        default: false
+      thp_off:
+        description: "Matikan Transparent Hugepage (tersangka bootloop, tes belakangan)"
+        type: boolean
+        default: false
+      hardening_off:
+        description: "Matikan hardening ringan (SLAB freelist, usercopy, FORTIFY). Tes belakangan"
+        type: boolean
+        default: false
       rodata_off:
-        description: "RODATA_FULL off (TLB lebih ringan). Sedikit berisiko, matikan kalau bootloop"
+        description: "RODATA_FULL off (TLB lebih ringan). Tes paling akhir"
+        type: boolean
+        default: false
+      polly_inline:
+        description: "Polly + inline agresif (build lama, boros RAM, rawan crash)"
         type: boolean
         default: false
 
@@ -533,16 +525,6 @@ jobs:
               -d HARDENED_USERCOPY -d FORTIFY_SOURCE
           fi
 
-          # I/O: mq-deadline aktif (jadi scheduler default untuk perangkat non-rotasi), blk throttling off
-          if [ "${{ inputs.io_tune }}" = "true" ]; then
-            scripts/config --file out/.config -e MQ_IOSCHED_DEADLINE -d BLK_DEV_THROTTLING
-          fi
-
-          # Overhead ringan off
-          if [ "${{ inputs.debug_off }}" = "true" ]; then
-            scripts/config --file out/.config -d SCHED_AUTOGROUP -d PRINTK_TIME
-          fi
-
           # Allocator
           if [ "${{ inputs.alloc_tune }}" = "true" ]; then
             scripts/config --file out/.config -e SLUB_CPU_PARTIAL -e SLAB_MERGE_DEFAULT -d COMPAT_BRK
@@ -610,7 +592,7 @@ jobs:
           strings out/arch/arm64/boot/Image | grep -m1 "Linux version" || true
           echo "--- zram default compressor di Image (harus ada 'lz4') ---"
           grep -n "default_compressor" drivers/block/zram/zram_drv.c || true
-          grep -E '^CONFIG_(HZ|PREEMPT|INIT_ON|ZSMALLOC|MITIGATE_SPECTRE|SCHED_DEBUG|SCHEDSTATS|SCHED_BORE|UCLAMP|CC_OPTIMIZE|LOCALVERSION|LTO_CLANG|CFI_CLANG|MODVERSIONS|KSU|KPROBES|WQ_POWER_EFFICIENT|RCU_BOOST|RCU_EXPERT|ZRAM|CRYPTO_LZ4|TCP_CONG_BBR|DEFAULT_TCP_CONG|DEFAULT_BBR|DEFAULT_NET_SCH|DEFAULT_FQ|NET_SCH_FQ|CONSOLE_LOGLEVEL_DEFAULT|CPU_FREQ_GOV_KAELLTZYY|CPU_FREQ_DEFAULT_GOV|TRANSPARENT_HUGEPAGE|SLAB_FREELIST|HARDENED_USERCOPY|FORTIFY_SOURCE|RODATA_FULL|MQ_IOSCHED|BLK_DEV_THROTTLING|SCHED_AUTOGROUP|PRINTK_TIME|SLUB_CPU_PARTIAL|SLAB_MERGE_DEFAULT|COMPAT_BRK)' out/.config || true
+          grep -E '^CONFIG_(HZ|PREEMPT|INIT_ON|ZSMALLOC|MITIGATE_SPECTRE|SCHED_DEBUG|SCHEDSTATS|SCHED_BORE|UCLAMP|CC_OPTIMIZE|LOCALVERSION|LTO_CLANG|CFI_CLANG|MODVERSIONS|KSU|KPROBES|WQ_POWER_EFFICIENT|RCU_BOOST|RCU_EXPERT|ZRAM|CRYPTO_LZ4|TCP_CONG_BBR|DEFAULT_TCP_CONG|DEFAULT_BBR|DEFAULT_NET_SCH|DEFAULT_FQ|NET_SCH_FQ|CONSOLE_LOGLEVEL_DEFAULT|CPU_FREQ_GOV_KAELLTZYY|CPU_FREQ_DEFAULT_GOV|TRANSPARENT_HUGEPAGE|SLAB_FREELIST|HARDENED_USERCOPY|FORTIFY_SOURCE|RODATA_FULL|SLUB_CPU_PARTIAL|SLAB_MERGE_DEFAULT|COMPAT_BRK)' out/.config || true
           cp out/.config aboutyou.config
 
       - name: Package AnyKernel3
