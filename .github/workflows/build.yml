@@ -24,6 +24,15 @@ on:
           - keep
           - full
           - none
+      hz_mode:
+        description: "Timer frequency (HZ). 500 ditambah lewat patch Kconfig"
+        type: choice
+        default: "500"
+        options:
+          - "250"
+          - "300"
+          - "500"
+          - "1000"
       ksu_enable:
         description: "Integrasi KernelSU-Next"
         type: boolean
@@ -56,16 +65,24 @@ on:
           - none
           - mtune
           - mcpu
-      alloc_tune:
-        description: "Allocator: SLUB cpu partial, slab merge, COMPAT_BRK off (efek kecil)"
+      lse_atomics:
+        description: "Pastikan LSE atomics aktif (A76/A55 punya LSE, dipatch runtime, risiko rendah)"
         type: boolean
-        default: false
-      thp_off:
-        description: "Matikan Transparent Hugepage (tersangka bootloop, tes belakangan)"
+        default: true
+      vmstat_interval:
+        description: "Interval update vmstat 3 detik (kurangi wakeup periodik, patch kode)"
         type: boolean
-        default: false
-      hardening_off:
-        description: "Matikan hardening ringan (SLAB freelist, usercopy, FORTIFY). Tes belakangan"
+        default: true
+      extra_pack:
+        description: "Paket tuning ekstra: tunable scaling, iowait boost, PELT, netdev budget, MTU probing, notsent lowat, compaction, extfrag"
+        type: boolean
+        default: true
+      pack_skip:
+        description: "Lewati item paket (pisah koma): 1 scaling, 4 iowait, 5 pelt, 7 netbudget, 8 mtu, 9 notsent, 10 proactive, 11 extfrag"
+        type: string
+        default: ""
+      cpuidle_teo:
+        description: "cpuidle governor TEO (wakeup lebih responsif, baterai sedikit boros). Tes terpisah"
         type: boolean
         default: false
       rodata_off:
@@ -150,6 +167,30 @@ jobs:
           test -d drivers || { echo "Bukan di root source kernel: $(pwd)"; ls -la; exit 1; }
           curl -fLSs "https://raw.githubusercontent.com/${KSU_REPO}/${KSU_BRANCH}/kernel/setup.sh" | bash -s ${KSU_REF}
           ls -la
+
+      - name: Tambah opsi timer HZ 500
+        run: |
+          python3 - <<'PY'
+          p = "kernel/Kconfig.hz"
+          try:
+              s = open(p).read()
+          except FileNotFoundError:
+              print("::warning::HZ_500: kernel/Kconfig.hz tidak ada (dilewati)"); raise SystemExit
+          if "config HZ_500" in s:
+              print("HZ_500 sudah ada di source, tidak perlu patch"); raise SystemExit
+          blk = ("\tconfig HZ_500\n"
+                 "\t\tbool \"500 HZ\"\n"
+                 "\thelp\n"
+                 "\t  500 Hz is a compromise between 300 Hz and 1000 Hz.\n\n")
+          a = "\tconfig HZ_1000\n"
+          b = "\tdefault 1000 if HZ_1000\n"
+          if a not in s or b not in s:
+              print("::warning::HZ_500: marker Kconfig.hz tidak ketemu (dilewati)"); raise SystemExit
+          s = s.replace(a, blk + a, 1).replace(b, "\tdefault 500 if HZ_500\n" + b, 1)
+          open(p, "w").write(s)
+          print("OK opsi HZ_500 ditambahkan ke kernel/Kconfig.hz")
+          PY
+          grep -n "HZ_500\|HZ_1000" kernel/Kconfig.hz || true
 
       - name: Tambah governor Kaelltzyy
         run: |
@@ -405,6 +446,91 @@ jobs:
               print("::warning::tcp_fastopen: pola tidak ketemu (dilewati, tidak fatal)")
           PY
 
+      - name: Interval vmstat 3 detik
+        if: ${{ inputs.vmstat_interval }}
+        run: |
+          python3 - <<'PY'
+          import re
+          p = "mm/vmstat.c"
+          try:
+              s = open(p).read()
+          except FileNotFoundError:
+              print("::warning::vmstat: file tidak ada (dilewati)"); raise SystemExit
+          n, k = re.subn(r"(sysctl_stat_interval\s*__read_mostly\s*=\s*)HZ;", r"\g<1>(3 * HZ);", s)
+          if k:
+              open(p, "w").write(n)
+              print("OK vmstat stat_interval = 3 * HZ")
+          else:
+              print("::warning::vmstat: pola tidak ketemu (dilewati, tidak fatal)")
+          PY
+          git diff -U0 mm/vmstat.c | grep -E '^[+-][^+-]' | head -n 10 || true
+
+      - name: Paket tuning ekstra (scaling, iowait, net, compaction)
+        if: ${{ inputs.extra_pack }}
+        env:
+          PACK_SKIP: ${{ inputs.pack_skip }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          skip = {x.strip() for x in os.environ.get("PACK_SKIP", "").split(",") if x.strip()}
+
+          def patch(key, label, paths, pattern, repl):
+              if key in skip:
+                  print(f"SKIP {key} {label}")
+                  return
+              done = False
+              for path in paths:
+                  try:
+                      s = open(path).read()
+                  except FileNotFoundError:
+                      continue
+                  n, k = re.subn(pattern, repl, s)
+                  if k:
+                      open(path, "w").write(n)
+                      print(f"OK {key} {label} ({path}, {k}x)")
+                      done = True
+              if not done:
+                  print(f"::warning::{key} {label}: pola tidak ketemu (dilewati, tidak fatal)")
+
+          # 1. Tunable scaling NONE: latency/granularity dipakai persis seperti ditulis
+          #    (default LOG mengalikan nilai ~x4 di HP 8 core)
+          patch("1", "sched_tunable_scaling NONE", ["kernel/sched/fair.c"],
+                r"(sysctl_sched_tunable_scaling\s*=\s*)SCHED_TUNABLESCALING_LOG;",
+                r"\g<1>SCHED_TUNABLESCALING_NONE;")
+
+          # 4. IOWAIT boost minimum 1/8 -> 1/4 kapasitas (loading asset naik frekuensi lebih cepat)
+          patch("4", "iowait_boost_min 1/4", ["kernel/sched/cpufreq_schedutil.c"],
+                r"(#define\s+IOWAIT_BOOST_MIN\s+\(SCHED_CAPACITY_SCALE\s*/\s*)8\)",
+                r"\g<1>4)")
+
+          # 7. netdev_budget 300 -> 600
+          patch("7", "netdev_budget 600", ["net/core/dev.c"],
+                r"(int\s+netdev_budget\s+__read_mostly\s*=\s*)300;",
+                r"\g<1>600;")
+
+          # 8. TCP MTU probing aktif saat blackhole terdeteksi
+          patch("8", "tcp_mtu_probing 1", ["net/ipv4/tcp_ipv4.c"],
+                r"(sysctl_tcp_mtu_probing\s*=\s*)0;",
+                r"\g<1>1;")
+
+          # 9. tcp_notsent_lowat 128KB
+          patch("9", "tcp_notsent_lowat 128K", ["net/ipv4/tcp_ipv4.c", "net/ipv4/tcp.c"],
+                r"(sysctl_tcp_notsent_lowat\s*=\s*)UINT_MAX;",
+                r"\g<1>131072;")
+
+          # 10. Proactive compaction dimatikan (kompaksi tetap dipicu governor kaelltzyy saat game mulai)
+          patch("10", "compaction_proactiveness 0", ["mm/compaction.c"],
+                r"(sysctl_compaction_proactiveness\s*=\s*)\d+;",
+                r"\g<1>0;")
+
+          # 11. extfrag_threshold 500 -> 700 (kernel lebih jarang compaction langsung, kurangi stall alokasi)
+          patch("11", "extfrag_threshold 700", ["mm/compaction.c"],
+                r"(sysctl_extfrag_threshold\s*=\s*)500;",
+                r"\g<1>700;")
+          PY
+          echo "--- diff paket tuning ---"
+          git diff -U0 kernel/sched/fair.c kernel/sched/cpufreq_schedutil.c net/core/dev.c net/ipv4 mm/compaction.c | grep -E '^[+-][^+-]' | head -n 60 || true
+
       - name: Info versi kernel
         run: |
           make kernelversion
@@ -415,8 +541,17 @@ jobs:
           grep -rn "burst" kernel/sched/fair.c kernel/sysctl.c include/linux/sched.h 2>/dev/null | head -n 40 || true
           echo "--- BBR ---"
           grep -n -i "bbrv3\|BBR v3" net/ipv4/tcp_bbr.c | head -3 || true
+          echo "--- cpuidle governor tersedia ---"
+          grep -n "config CPU_IDLE_GOV" drivers/cpuidle/Kconfig || true
+          echo "--- LSE atomics ---"
+          grep -n "config ARM64_LSE_ATOMICS\|config ARM64_USE_LSE_ATOMICS" arch/arm64/Kconfig || true
+          echo "--- PELT halflife ---"
+          grep -rn "config PELT" init/Kconfig kernel/sched/Kconfig 2>/dev/null || echo "tidak ada opsi PELT halflife di source"
 
       - name: Build kernel
+        env:
+          EXTRA_PACK: ${{ inputs.extra_pack }}
+          PACK_SKIP: ${{ inputs.pack_skip }}
         run: |
           set -o pipefail
           export PATH="$HOME/neutron/bin:$PATH"
@@ -467,8 +602,15 @@ jobs:
           fi
           scripts/config --file out/.config -e COMPACTION
 
-          # Timer frequency 1000 Hz
-          scripts/config --file out/.config -d HZ_100 -d HZ_250 -d HZ_300 -e HZ_1000 --set-val HZ 1000
+          # Timer frequency (pilihan hz_mode; 500 lewat opsi HZ_500 hasil patch Kconfig.hz)
+          HZ_VAL="${{ inputs.hz_mode }}"
+          if [ "$HZ_VAL" = "500" ] && ! grep -q "config HZ_500" kernel/Kconfig.hz; then
+            echo "::warning::HZ_500 tidak ada di Kconfig.hz, fallback ke 1000"
+            HZ_VAL=1000
+          fi
+          scripts/config --file out/.config -d HZ_100 -d HZ_250 -d HZ_300 -d HZ_500 -d HZ_1000 \
+            -e "HZ_${HZ_VAL}" --set-val HZ "${HZ_VAL}"
+          echo "Timer HZ: ${HZ_VAL}"
 
           # Uclamp (boost task game dari user-space)
           scripts/config --file out/.config -e UCLAMP_TASK -e UCLAMP_TASK_GROUP
@@ -513,21 +655,30 @@ jobs:
             scripts/config --file out/.config -d PREEMPT_NONE -d PREEMPT_VOLUNTARY -e PREEMPT
           fi
 
-          # THP off
-          if [ "${{ inputs.thp_off }}" = "true" ]; then
-            scripts/config --file out/.config -d TRANSPARENT_HUGEPAGE
+          # LSE atomics (dipatch runtime lewat alternatives, aman di CPU tanpa LSE)
+          if [ "${{ inputs.lse_atomics }}" = "true" ]; then
+            scripts/config --file out/.config -e ARM64_LSE_ATOMICS -e ARM64_USE_LSE_ATOMICS
           fi
 
-          # Hardening ringan off
-          if [ "${{ inputs.hardening_off }}" = "true" ]; then
-            scripts/config --file out/.config \
-              -d SLAB_FREELIST_HARDENED -d SLAB_FREELIST_RANDOM \
-              -d HARDENED_USERCOPY -d FORTIFY_SOURCE
+          # Paket ekstra no 5: PELT half-life 16ms (hanya kalau symbol ada di source)
+          if [ "$EXTRA_PACK" = "true" ] && ! echo ",${PACK_SKIP// /}," | grep -q ",5,"; then
+            PELT_SYM=$(grep -rhoE "config PELT_(UTIL_)?HALFLIFE_16" init/Kconfig kernel/sched/Kconfig 2>/dev/null | head -n1 | awk '{print $2}')
+            if [ -n "$PELT_SYM" ]; then
+              scripts/config --file out/.config -e "$PELT_SYM"
+              echo "PELT: $PELT_SYM aktif"
+            else
+              echo "::warning::5 PELT half-life: opsi tidak ada di source, dilewati"
+            fi
           fi
 
-          # Allocator
-          if [ "${{ inputs.alloc_tune }}" = "true" ]; then
-            scripts/config --file out/.config -e SLUB_CPU_PARTIAL -e SLAB_MERGE_DEFAULT -d COMPAT_BRK
+          # cpuidle governor TEO (hanya kalau symbol ada di source)
+          if [ "${{ inputs.cpuidle_teo }}" = "true" ]; then
+            if grep -q "config CPU_IDLE_GOV_TEO" drivers/cpuidle/Kconfig; then
+              scripts/config --file out/.config -e CPU_IDLE_GOV_TEO -d CPU_IDLE_GOV_MENU
+              echo "cpuidle: TEO aktif, menu dimatikan"
+            else
+              echo "::warning::CPU_IDLE_GOV_TEO tidak ada di source, dilewati"
+            fi
           fi
 
           # RODATA_FULL off
@@ -592,7 +743,7 @@ jobs:
           strings out/arch/arm64/boot/Image | grep -m1 "Linux version" || true
           echo "--- zram default compressor di Image (harus ada 'lz4') ---"
           grep -n "default_compressor" drivers/block/zram/zram_drv.c || true
-          grep -E '^CONFIG_(HZ|PREEMPT|INIT_ON|ZSMALLOC|MITIGATE_SPECTRE|SCHED_DEBUG|SCHEDSTATS|SCHED_BORE|UCLAMP|CC_OPTIMIZE|LOCALVERSION|LTO_CLANG|CFI_CLANG|MODVERSIONS|KSU|KPROBES|WQ_POWER_EFFICIENT|RCU_BOOST|RCU_EXPERT|ZRAM|CRYPTO_LZ4|TCP_CONG_BBR|DEFAULT_TCP_CONG|DEFAULT_BBR|DEFAULT_NET_SCH|DEFAULT_FQ|NET_SCH_FQ|CONSOLE_LOGLEVEL_DEFAULT|CPU_FREQ_GOV_KAELLTZYY|CPU_FREQ_DEFAULT_GOV|TRANSPARENT_HUGEPAGE|SLAB_FREELIST|HARDENED_USERCOPY|FORTIFY_SOURCE|RODATA_FULL|SLUB_CPU_PARTIAL|SLAB_MERGE_DEFAULT|COMPAT_BRK)' out/.config || true
+          grep -E '^CONFIG_(HZ|PREEMPT|INIT_ON|ZSMALLOC|MITIGATE_SPECTRE|SCHED_DEBUG|SCHEDSTATS|SCHED_BORE|UCLAMP|CC_OPTIMIZE|LOCALVERSION|LTO_CLANG|CFI_CLANG|MODVERSIONS|KSU|KPROBES|WQ_POWER_EFFICIENT|RCU_BOOST|RCU_EXPERT|ZRAM|CRYPTO_LZ4|TCP_CONG_BBR|DEFAULT_TCP_CONG|DEFAULT_BBR|DEFAULT_NET_SCH|DEFAULT_FQ|NET_SCH_FQ|CONSOLE_LOGLEVEL_DEFAULT|CPU_FREQ_GOV_KAELLTZYY|CPU_FREQ_DEFAULT_GOV|RODATA_FULL|ARM64_LSE_ATOMICS|ARM64_USE_LSE_ATOMICS|CPU_IDLE_GOV|PELT)' out/.config || true
           cp out/.config aboutyou.config
 
       - name: Package AnyKernel3
