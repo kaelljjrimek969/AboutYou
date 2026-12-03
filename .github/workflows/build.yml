@@ -61,7 +61,7 @@ on:
           - mtune
           - mcpu
       polly_inline:
-        description: "Polly + inline agresif (build lebih lama, rawan crash)"
+        description: "Polly + inline agresif (build lebih lama, boros RAM, rawan crash)"
         type: boolean
         default: false
       sugov_tune:
@@ -77,7 +77,7 @@ on:
         type: boolean
         default: true
       alloc_tune:
-        description: "Allocator: SLUB cpu partial, slab merge, COMPAT_BRK off"
+        description: "Allocator: SLUB cpu partial, slab merge, COMPAT_BRK off (efek kecil)"
         type: boolean
         default: true
       rodata_off:
@@ -114,16 +114,18 @@ jobs:
           fetch-depth: 1
           submodules: recursive
 
-      - name: Maksimalkan ruang disk + swap
+      - name: Maksimalkan ruang disk + swap (di /mnt, 8G)
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo swapoff -a || true
-          sudo rm -f /swapfile
-          sudo fallocate -l 16G /swapfile
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
-          df -h /
+          sudo rm -f /swapfile /mnt/swapfile
+          sudo fallocate -l 8G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+          echo "--- spesifikasi runner ---"
+          nproc --all
+          df -h / /mnt
           free -h
 
       - name: Install dependensi
@@ -585,7 +587,19 @@ jobs:
           fi
           echo "KCFLAGS: $KCF"
 
-          make "${MAKE_ARGS[@]}" KCFLAGS="$KCF" -j"$(nproc --all)" Image 2>&1 | tee build.log
+          # Batasi paralelisme sesuai RAM (~2 GB per job), maksimal sebanyak core
+          MEM_GB=$(awk '/MemTotal/{print int($2/1048576)}' /proc/meminfo)
+          J=$(( MEM_GB / 2 ))
+          [ "$J" -gt "$(nproc --all)" ] && J=$(nproc --all)
+          [ "$J" -lt 1 ] && J=1
+          echo "Pakai -j$J (RAM ${MEM_GB}G, core $(nproc --all))"
+
+          # Lindungi proses runner dari OOM killer
+          for p in $(pgrep -f 'Runner.Listener|Runner.Worker'); do
+            echo -900 | sudo tee /proc/$p/oom_score_adj >/dev/null || true
+          done
+
+          nice -n 10 make "${MAKE_ARGS[@]}" KCFLAGS="$KCF" -j"$J" Image 2>&1 | tee build.log
 
           ccache -s || true
           test -f out/arch/arm64/boot/Image || { echo "Build gagal: Image tidak ada"; exit 1; }
