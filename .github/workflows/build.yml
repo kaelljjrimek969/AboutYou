@@ -773,7 +773,7 @@ jobs:
 
           # Paket ekstra no 5: PELT half-life 16ms (hanya kalau symbol ada di source)
           if [ "$EXTRA_PACK" = "true" ] && ! echo ",${PACK_SKIP// /}," | grep -q ",5,"; then
-            PELT_SYM=$(grep -rhoE "config PELT_(UTIL_)?HALFLIFE_16" init/Kconfig kernel/sched/Kconfig 2>/dev/null | head -n1 | awk '{print $2}')
+            PELT_SYM=$(grep -rhoE "config PELT_(UTIL_)?HALFLIFE_16" init/Kconfig kernel/sched/Kconfig 2>/dev/null | head -n1 | awk '{print $2}') || true
             if [ -n "$PELT_SYM" ]; then
               scripts/config --file out/.config -e "$PELT_SYM"
               echo "PELT: $PELT_SYM aktif"
