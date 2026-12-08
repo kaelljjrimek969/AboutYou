@@ -93,6 +93,10 @@ on:
         description: "Paket smooth (patch kode, risiko rendah): MGLRU min_ttl 1 detik, nr_migrate 16, SLUB cpu partial"
         type: boolean
         default: true
+      pack4:
+        description: "Paket 4 (risiko rendah): crypto ARM64 CE/NEON, ZRAM writeback off, tcp_tw_reuse, flag compiler, AUTOGROUP off"
+        type: boolean
+        default: true
       rcu_nocb:
         description: "RCU callback offload ke core lain (jitter lebih rendah, risiko sedang). Tes terpisah"
         type: boolean
@@ -624,6 +628,27 @@ jobs:
           echo "--- diff pack smooth ---"
           git diff -U0 mm/vmscan.c kernel/sched/core.c kernel/sched/fair.c | grep -E '^[+-][^+-]' | grep -E 'lru_gen_min_ttl|nr_migrate' || true
 
+      - name: Paket 4 (tcp_tw_reuse)
+        if: ${{ inputs.pack4 }}
+        run: |
+          python3 - <<'PY'
+          import re
+          done = False
+          for path in ["net/ipv4/tcp_ipv4.c", "net/ipv4/tcp.c"]:
+              try:
+                  s = open(path).read()
+              except FileNotFoundError:
+                  continue
+              n, k = re.subn(r"(sysctl_tcp_tw_reuse\s*=\s*)\d+;", r"\g<1>1;", s)
+              if k:
+                  open(path, "w").write(n)
+                  print(f"OK tcp_tw_reuse=1 ({path}, {k}x)")
+                  done = True
+          if not done:
+              print("::warning::tcp_tw_reuse: pola tidak ketemu (dilewati, tidak fatal)")
+          PY
+          git diff -U0 net/ipv4 | grep -E '^[+-][^+-]' | grep tw_reuse || true
+
       - name: Info versi kernel
         run: |
           make kernelversion
@@ -802,6 +827,14 @@ jobs:
             scripts/config --file out/.config -e KSU -e KPROBES -e KPROBE_EVENTS
           fi
 
+          # Paket 4: crypto ARM64 CE/NEON, zram writeback off, autogroup off
+          if [ "${{ inputs.pack4 }}" = "true" ]; then
+            scripts/config --file out/.config \
+              -e ARM64_CRYPTO -e CRYPTO_AES_ARM64_CE -e CRYPTO_AES_ARM64_CE_BLK \
+              -e CRYPTO_SHA2_ARM64_CE -e CRYPTO_CHACHA20_NEON \
+              -d ZRAM_WRITEBACK -d SCHED_AUTOGROUP
+          fi
+
           # Nama kernel
           scripts/config --file out/.config --set-str LOCALVERSION "-${KERNEL_LOCALVERSION}"
           scripts/config --file out/.config -d LOCALVERSION_AUTO
@@ -816,6 +849,11 @@ jobs:
             mtune) KCF="$KCF -mtune=cortex-a76" ;;
             mcpu)  KCF="$KCF -mcpu=cortex-a76" ;;
           esac
+
+          # Paket 4: flag compiler tambahan
+          if [ "${{ inputs.pack4 }}" = "true" ]; then
+            KCF="$KCF -fno-semantic-interposition -fno-plt"
+          fi
 
           # Polly + inline (dicek dulu, karena tidak semua clang punya Polly)
           if [ "${{ inputs.polly_inline }}" = "true" ]; then
@@ -854,7 +892,7 @@ jobs:
           strings out/arch/arm64/boot/Image | grep -m1 "Linux version" || true
           echo "--- zram default compressor di source (harus 'lz4') ---"
           grep -n "default_compressor\|zcomp_available_algorithm(\"lz4\")" drivers/block/zram/zram_drv.c || true
-          grep -E '^CONFIG_(HZ|PREEMPT|INIT_ON|ZSMALLOC|MITIGATE_SPECTRE|SCHED_DEBUG|SCHEDSTATS|SCHED_BORE|UCLAMP|CC_OPTIMIZE|LOCALVERSION|LTO_CLANG|CFI_CLANG|MODVERSIONS|KSU|KPROBES|WQ_POWER_EFFICIENT|RCU_BOOST|RCU_EXPERT|ZRAM|CRYPTO_LZ4|TCP_CONG_BBR|DEFAULT_TCP_CONG|DEFAULT_BBR|DEFAULT_NET_SCH|DEFAULT_FQ|NET_SCH_FQ|CONSOLE_LOGLEVEL_DEFAULT|CPU_FREQ_GOV_KAELLTZYY|CPU_FREQ_DEFAULT_GOV|RODATA_FULL|ARM64_LSE_ATOMICS|ARM64_USE_LSE_ATOMICS|CPU_IDLE_GOV|PELT|SLUB_CPU_PARTIAL|RCU_NOCB_CPU|LRU_GEN)' out/.config || true
+          grep -E '^CONFIG_(HZ|PREEMPT|INIT_ON|ZSMALLOC|MITIGATE_SPECTRE|SCHED_DEBUG|SCHEDSTATS|SCHED_BORE|UCLAMP|CC_OPTIMIZE|LOCALVERSION|LTO_CLANG|CFI_CLANG|MODVERSIONS|KSU|KPROBES|WQ_POWER_EFFICIENT|RCU_BOOST|RCU_EXPERT|ZRAM|CRYPTO_LZ4|TCP_CONG_BBR|DEFAULT_TCP_CONG|DEFAULT_BBR|DEFAULT_NET_SCH|DEFAULT_FQ|NET_SCH_FQ|CONSOLE_LOGLEVEL_DEFAULT|CPU_FREQ_GOV_KAELLTZYY|CPU_FREQ_DEFAULT_GOV|RODATA_FULL|ARM64_LSE_ATOMICS|ARM64_USE_LSE_ATOMICS|CPU_IDLE_GOV|PELT|SLUB_CPU_PARTIAL|RCU_NOCB_CPU|LRU_GEN|CRYPTO_AES_ARM64|CRYPTO_SHA2_ARM64|CRYPTO_CHACHA20_NEON|SCHED_AUTOGROUP|ZRAM_WRITEBACK)' out/.config || true
           cp out/.config aboutyou.config
 
       - name: Package AnyKernel3
