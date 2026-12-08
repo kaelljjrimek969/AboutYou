@@ -94,7 +94,7 @@ on:
         type: boolean
         default: true
       pack4:
-        description: "Paket 4 (risiko rendah): crypto ARM64 CE/NEON, ZRAM writeback off, tcp_tw_reuse, flag compiler, AUTOGROUP off"
+        description: "Paket 4 (risiko rendah): crypto ARM64 CE/NEON, ZRAM writeback off, tcp_tw_reuse, AUTOGROUP off"
         type: boolean
         default: true
       rcu_nocb:
@@ -849,11 +849,6 @@ jobs:
             mtune) KCF="$KCF -mtune=cortex-a76" ;;
             mcpu)  KCF="$KCF -mcpu=cortex-a76" ;;
           esac
-
-          # Paket 4: flag compiler tambahan
-          if [ "${{ inputs.pack4 }}" = "true" ]; then
-            KCF="$KCF -fno-semantic-interposition -fno-plt"
-          fi
 
           # Polly + inline (dicek dulu, karena tidak semua clang punya Polly)
           if [ "${{ inputs.polly_inline }}" = "true" ]; then
