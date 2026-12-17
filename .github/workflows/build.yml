@@ -82,17 +82,21 @@ on:
         type: boolean
         default: true
       pack3:
-        description: "Paket smooth (patch kode, risiko rendah): MGLRU min_ttl 1 detik, nr_migrate 16, SLUB cpu partial"
+        description: "Paket smooth (patch kode, risiko rendah): nr_migrate 16, SLUB cpu partial"
         type: boolean
         default: true
       pack4:
         description: "Paket 4 (risiko rendah): crypto ARM64 CE/NEON, ZRAM writeback off, tcp_tw_reuse, AUTOGROUP off"
         type: boolean
         default: true
-      mglru:
-        description: "MGLRU: backport seri 37 commit dari zixine/kernel-android12-5.10 (branch mglru). Gagal/konflik = dilewati otomatis. Risiko sedang, tes terpisah"
-        type: boolean
-        default: false
+      zram_algo:
+        description: "Algoritma kompresi ZRAM default: lz4 (cepat), zstd (lebih hemat RAM, CPU lebih berat), lzo-rle. ROM yang menulis algoritma sendiri lewat sysfs bisa menimpa"
+        type: choice
+        default: "lz4"
+        options:
+          - lz4
+          - zstd
+          - lzo-rle
       oplus_assist:
         description: "Oplus Sched Assist (driver procfs mandiri dari repo crown-main). Hanya berguna di ROM ColorOS/Oplus. Tes terpisah"
         type: boolean
@@ -164,79 +168,6 @@ jobs:
             bc bison build-essential ccache curl flex git libelf-dev libssl-dev \
             libncurses-dev lz4 python3 rsync unzip zip xz-utils zstd cpio \
             libarchive-tools device-tree-compiler
-
-      - name: MGLRU (backport dari zixine/kernel-android12-5.10)
-        if: ${{ inputs.mglru }}
-        run: |
-          set +e
-          # Sudah ada MGLRU di source? Tidak perlu apa-apa
-          if grep -qE "^config LRU_GEN$" mm/Kconfig; then
-            echo "MGLRU sudah ada di source, tidak perlu backport"
-            echo "MGLRU_OK=true" >> "$GITHUB_ENV"
-            exit 0
-          fi
-          BASE="c3787902fc7e"   # commit tepat sebelum seri MGLRU
-          TIP="34ca9d6b492f"    # commit terakhir seri MGLRU
-          # Dua commit yang hanya mengubah gki_defconfig dilewati (diaktifkan lewat scripts/config)
-          SKIP_RE="^(d00ad861bea7|2f2d093529ab)"
-          ORIG=$(git rev-parse HEAD)
-          git config user.email "ci@example.com"
-          git config user.name "ci"
-
-          fail() {
-            echo "::warning::MGLRU: $1 (dilewati, source dikembalikan seperti semula)"
-            git cherry-pick --abort 2>/dev/null
-            git reset -q --hard "$ORIG"
-            git clean -fdq
-            exit 0
-          }
-
-          # Konflik konteks di mm/Kconfig (blok MEMFD_ASHMEM_SHIM milik tree zixine) diselesaikan otomatis
-          cat > "$RUNNER_TEMP/resolve_kconfig.py" <<'PY'
-          import re
-          p = "mm/Kconfig"
-          s = open(p).read()
-          pat = re.compile(r"<<<<<<< [^\n]*\n(.*?)=======\n(.*?)>>>>>>> [^\n]*\n", re.S)
-          def pick(m):
-              ours, theirs = m.group(1), m.group(2)
-              theirs = re.sub(r"config MEMFD_ASHMEM_SHIM\n.*?\n\n(?=config |# |\Z)", "", theirs, flags=re.S)
-              return ours + theirs
-          n = pat.sub(pick, s)
-          assert "<<<<<<<" not in n
-          open(p, "w").write(n)
-          PY
-
-          git remote remove zixine 2>/dev/null
-          git remote add zixine https://github.com/zixine/kernel-android12-5.10.git
-          git fetch --depth=60 zixine mglru || fail "fetch dari zixine gagal"
-          LIST=$(git rev-list --reverse "$BASE..$TIP" | grep -v -E "$SKIP_RE")
-          [ -n "$LIST" ] || fail "daftar commit MGLRU kosong (branch berubah?)"
-
-          N=0
-          for c in $LIST; do
-            if git cherry-pick --allow-empty -x "$c" > "$RUNNER_TEMP/cp.log" 2>&1; then
-              N=$((N+1)); continue
-            fi
-            CONF=$(git diff --name-only --diff-filter=U | tr '\n' ' ')
-            if [ "$CONF" = "mm/Kconfig " ]; then
-              python3 "$RUNNER_TEMP/resolve_kconfig.py" || fail "resolver Kconfig gagal di $c"
-              git add mm/Kconfig
-              GIT_EDITOR=true git cherry-pick --continue > "$RUNNER_TEMP/cp.log" 2>&1 || fail "cherry-pick --continue gagal di $c"
-              N=$((N+1))
-            else
-              echo "--- file konflik: $CONF"
-              tail -n 8 "$RUNNER_TEMP/cp.log"
-              fail "konflik di commit $c ($(git log -1 --format=%s "$c"))"
-            fi
-          done
-
-          # File swap vim yang ikut terbawa di salah satu commit upstream dibuang
-          git rm -q -f --ignore-unmatch arch/arm64/configs/.gki_defconfig.swp 2>/dev/null
-          git diff --cached --quiet || git commit -q -m "drop stray swp file"
-
-          echo "OK: $N commit MGLRU terpasang"
-          echo "MGLRU_OK=true" >> "$GITHUB_ENV"
-          grep -n -E "^config LRU_GEN" mm/Kconfig
 
       - name: Cache ccache
         uses: actions/cache@v4
@@ -370,9 +301,12 @@ jobs:
           grep -n -i kaelltzyy drivers/cpufreq/Kconfig
 
       - name: Default VM + ZRAM + proactive compaction
+        env:
+          ZRAM_ALGO: ${{ inputs.zram_algo }}
         run: |
           python3 - <<'PY'
-          import re
+          import os, re
+          ALGO = os.environ.get("ZRAM_ALGO", "lz4")
           def patch(path, pattern, repl, label, count=1):
               try:
                   s = open(path).read()
@@ -414,12 +348,12 @@ jobs:
           # ZRAM: default compressor di kernel 5.10 hardcoded di zram_drv.c (Kconfig ZRAM_DEF_COMP_* baru ada di 5.11+)
           patch("drivers/block/zram/zram_drv.c",
                 r'(default_compressor\s*=\s*)"[^"]*"\s*;',
-                r'\g<1>"lz4";', "zram_default_lz4")
-          # ZRAM: kalau vendor/Android menulis algoritma lain lewat sysfs, tetap paksa lz4 (fallback aman kalau lz4 tidak tersedia)
+                r'\g<1>"' + ALGO + '";', "zram_default_" + ALGO)
+          # ZRAM: kalau vendor/Android menulis algoritma lain lewat sysfs, tetap paksa algoritma pilihan (fallback aman kalau tidak tersedia)
           patch("drivers/block/zram/zram_drv.c",
                 r'strcpy\(zram->compressor, compressor\);',
-                'strcpy(zram->compressor, zcomp_available_algorithm("lz4") ? "lz4" : compressor);',
-                "zram_force_lz4")
+                'strcpy(zram->compressor, zcomp_available_algorithm("%s") ? "%s" : compressor);' % (ALGO, ALGO),
+                "zram_force_" + ALGO)
           # Page cluster 0: tanpa swap readahead (percuma di zram)
           patch("mm/swap.c", r"page_cluster = \d+;", "page_cluster = 0;", "page_cluster", count=0)
 
@@ -656,7 +590,7 @@ jobs:
           echo "--- diff pack2 ---"
           git diff -U0 kernel/rcu net | grep -E '^[+-][^+-]' | head -n 60 || true
 
-      - name: Paket smooth (MGLRU ttl, nr_migrate)
+      - name: Paket smooth (nr_migrate)
         if: ${{ inputs.pack3 }}
         run: |
           python3 - <<'PY'
@@ -676,18 +610,13 @@ jobs:
               if not done:
                   print(f"::warning::{label}: pola tidak ketemu (dilewati, tidak fatal)")
 
-          # MGLRU: tahan working set minimal 1 detik (HZ jiffies = 1000 ms), kurangi stutter saat memori ketat
-          patch("mglru min_ttl 1000ms", ["mm/vmscan.c"],
-                r"(static\s+(?:unsigned\s+long|u64)\s+lru_gen_min_ttl\s+__read_mostly)\s*;",
-                r"\g<1> = HZ;")
-
           # Load balance: batch migrasi task lebih kecil (32 -> 16), lock runqueue dipegang lebih singkat
           patch("sched_nr_migrate 16", ["kernel/sched/core.c", "kernel/sched/fair.c"],
                 r"(sysctl_sched_nr_migrate\s*=\s*)\d+;",
                 r"\g<1>16;")
           PY
           echo "--- diff pack smooth ---"
-          git diff -U0 mm/vmscan.c kernel/sched/core.c kernel/sched/fair.c | grep -E '^[+-][^+-]' | grep -E 'lru_gen_min_ttl|nr_migrate' || true
+          git diff -U0 mm/vmscan.c kernel/sched/core.c kernel/sched/fair.c | grep -E '^[+-][^+-]' | grep -E 'nr_migrate' || true
 
       - name: Paket 4 (tcp_tw_reuse)
         if: ${{ inputs.pack4 }}
@@ -814,6 +743,12 @@ jobs:
           fi
           scripts/config --file out/.config -e COMPACTION
 
+          # ZRAM: pastikan backend algoritma pilihan tersedia (built-in)
+          case "${{ inputs.zram_algo }}" in
+            zstd)    scripts/config --file out/.config -e CRYPTO_ZSTD -e ZSTD_COMPRESS -e ZSTD_DECOMPRESS ;;
+            lzo-rle) scripts/config --file out/.config -e CRYPTO_LZO ;;
+          esac
+
           # Timer frequency (pilihan hz_mode; 500 lewat opsi HZ_500 hasil patch Kconfig.hz)
           HZ_VAL="${{ inputs.hz_mode }}"
           if [ "$HZ_VAL" = "500" ] && ! grep -q "config HZ_500" kernel/Kconfig.hz; then
@@ -929,12 +864,6 @@ jobs:
               -d ZRAM_WRITEBACK -d SCHED_AUTOGROUP
           fi
 
-          # MGLRU: aktif hanya kalau backport tadi berhasil (atau sudah ada di source)
-          if [ "${MGLRU_OK:-false}" = "true" ]; then
-            scripts/config --file out/.config -e LRU_GEN -e LRU_GEN_ENABLED
-            echo "MGLRU: LRU_GEN + LRU_GEN_ENABLED diminta aktif"
-          fi
-
           # Oplus Sched Assist (hanya kalau symbol ada di source)
           if [ "${{ inputs.oplus_assist }}" = "true" ]; then
             if grep -rqE "^config OPLUS_SCHED_ASSIST$" --include='Kconfig*' drivers 2>/dev/null; then
@@ -951,13 +880,6 @@ jobs:
 
           make "${MAKE_ARGS[@]}" olddefconfig
 
-          if [ "${MGLRU_OK:-false}" = "true" ]; then
-            if grep -q "^CONFIG_LRU_GEN=y" out/.config; then
-              echo "OK MGLRU aktif di .config"
-            else
-              echo "::warning::MGLRU: CONFIG_LRU_GEN dibuang olddefconfig (cek dependensi)"
-            fi
-          fi
 
           if [ "${{ inputs.oplus_assist }}" = "true" ]; then
             if grep -q "^CONFIG_OPLUS_SCHED_ASSIST=y" out/.config; then
@@ -1011,7 +933,7 @@ jobs:
         run: |
           ls -lh out/arch/arm64/boot/Image
           strings out/arch/arm64/boot/Image | grep -m1 "Linux version" || true
-          echo "--- zram default compressor di source (harus 'lz4') ---"
+          echo "--- zram default compressor di source (harus '${{ inputs.zram_algo }}') ---"
           grep -n "default_compressor\|zcomp_available_algorithm(\"lz4\")" drivers/block/zram/zram_drv.c || true
           grep -E '^CONFIG_(HZ|PREEMPT|INIT_ON|ZSMALLOC|MITIGATE_SPECTRE|SCHED_DEBUG|SCHEDSTATS|SCHED_BORE|UCLAMP|CC_OPTIMIZE|LOCALVERSION|LTO_CLANG|CFI_CLANG|MODVERSIONS|KSU|KPROBES|WQ_POWER_EFFICIENT|RCU_BOOST|RCU_EXPERT|ZRAM|CRYPTO_LZ4|TCP_CONG_BBR|DEFAULT_TCP_CONG|DEFAULT_BBR|DEFAULT_NET_SCH|DEFAULT_FQ|NET_SCH_FQ|CONSOLE_LOGLEVEL_DEFAULT|CPU_FREQ_GOV_KAELLTZYY|CPU_FREQ_DEFAULT_GOV|RODATA_FULL|ARM64_LSE_ATOMICS|ARM64_USE_LSE_ATOMICS|CPU_IDLE_GOV|PELT|SLUB_CPU_PARTIAL|RCU_NOCB_CPU|LRU_GEN|OPLUS_SCHED_ASSIST|CRYPTO_AES_ARM64|CRYPTO_SHA2_ARM64|CRYPTO_CHACHA20_NEON|SCHED_AUTOGROUP|ZRAM_WRITEBACK)' out/.config || true
           cp out/.config aboutyou.config
