@@ -90,13 +90,14 @@ on:
         type: boolean
         default: true
       zram_algo:
-        description: "Algoritma kompresi ZRAM default: lz4 (cepat), zstd (lebih hemat RAM, CPU lebih berat), lzo-rle. ROM yang menulis algoritma sendiri lewat sysfs bisa menimpa"
+        description: "Algoritma ZRAM default. lz4+zstd = MULTI-COMP (backport openEuler): lz4 utama, halaman idle direkompres zstd lewat sysfs recompress (butuh modul pemicu). ROM bisa menimpa algoritma lewat sysfs"
         type: choice
         default: "lz4"
         options:
           - lz4
           - zstd
           - lzo-rle
+          - lz4+zstd
       oplus_assist:
         description: "Oplus Sched Assist (driver procfs mandiri dari repo crown-main). Hanya berguna di ROM ColorOS/Oplus. Tes terpisah"
         type: boolean
@@ -168,6 +169,92 @@ jobs:
             bc bison build-essential ccache curl flex git libelf-dev libssl-dev \
             libncurses-dev lz4 python3 rsync unzip zip xz-utils zstd cpio \
             libarchive-tools device-tree-compiler
+
+      - name: ZRAM multi-comp (backport openEuler OLK-5.10)
+        if: ${{ inputs.zram_algo == 'lz4+zstd' }}
+        run: |
+          set +e
+          ORIG=$(git rev-parse HEAD)
+          fail() {
+            echo "::warning::ZRAM multi-comp: $1 (dilewati, source dikembalikan seperti semula)"
+            git reset -q --hard "$ORIG"
+            git clean -fdq
+            exit 0
+          }
+          # 20 commit berurutan: seri "zram: Support multiple compression streams" + perbaikan susulan
+          SHAS="8181e8a7b261a41fa124732e04a98d4d0fd36838 4f0e43dda09b6ffc1f6881dd7b607b1f9bdc5391 0ef6e28a321f0fd1df0afe445f24d9d7860a0908 c19a86db561521ffd880324ec82de8a16d37762a 75cd43470fe8373e5145b1b7ed724b85cb706dad 2f36b30ea0af5fe4b2e6b87e3eb87b84fc29e6b9 54b2a388cf5b479921ae7ec232c73e184f8ac974 851355d94c0a5c981ff17d3c7cc8815e0f51a026 3eecb330003b00236c245bb26d7a4479f1ab3e86 936f8b3ea4371d2a3add4de35599a48011da1f32 bfad37fcc5e8cd95f0fbe0e20de721e4fd7719b7 1067c4400a7e7b8ddb84a98ff70f9517684dd201 2ff365b388955ba5389fcb1d6435bbda554f1cfa 507302270f7270a161e5206f350a778dab07b4e7 f1e6c5483e90edfe6ad4b49895b0e0ddc42ec74c 84f941bab69b835eebfd830f88cc80ab6cb71904 f104fa0e0ae80c2423f1eedacfe11f65ed9111dd ce181ccd2de864d879da5907480a4e050d6501f8 48725698548b31cde64a20e5b8f7f14266db3f0c 422df59791720b2c7427fbd7cb728694343f1f3a"
+          FIX14="507302270f7270a161e5206f350a778dab07b4e7"
+          OE="$RUNNER_TEMP/oe"
+          ZP="$RUNNER_TEMP/zp"
+          rm -rf "$OE" "$ZP"; mkdir -p "$OE" "$ZP"
+          git -C "$OE" init -q
+          git -C "$OE" remote add origin https://github.com/openeuler-mirror/kernel.git
+          git -C "$OE" fetch -q --filter=blob:none --shallow-since=2023-06-01 origin OLK-5.10 \
+            || fail "fetch dari openeuler-mirror/kernel gagal"
+          i=0
+          for c in $SHAS; do
+            i=$((i+1)); n=$(printf "%02d" $i)
+            git -C "$OE" format-patch -1 --no-signature --stdout "$c" > "$ZP/$n-$c.patch" 2>/dev/null \
+              || fail "commit $c tidak ditemukan (branch berubah?)"
+            [ -s "$ZP/$n-$c.patch" ] || fail "patch $c kosong"
+          done
+
+          # Hunk di patch zsmalloc ERR_PTR tidak cocok dengan kode Android (ada __GFP_CMA): diterapkan lewat skrip
+          cat > "$RUNNER_TEMP/fix14.py" <<'PY'
+          p = "drivers/block/zram/zram_drv.c"
+          s = open(p).read()
+          pairs = [
+           ("\tif (!handle)\n\t\thandle = zs_malloc(zram->mem_pool, comp_len,",
+            "\tif (IS_ERR((void *)handle))\n\t\thandle = zs_malloc(zram->mem_pool, comp_len,"),
+           ("\tif (!handle) {\n\t\tzcomp_stream_put(zram->comps[ZRAM_PRIMARY_COMP]);\n\t\tatomic64_inc(&zram->stats.writestall);",
+            "\tif (IS_ERR((void *)handle)) {\n\t\tzcomp_stream_put(zram->comps[ZRAM_PRIMARY_COMP]);\n\t\tatomic64_inc(&zram->stats.writestall);"),
+           ("\t\tif (handle)\n\t\t\tgoto compress_again;\n\t\treturn -ENOMEM;",
+            "\t\tif (!IS_ERR((void *)handle))\n\t\t\tgoto compress_again;\n\t\treturn PTR_ERR((void *)handle);"),
+          ]
+          for a, b in pairs:
+              assert s.count(a) == 1, ("pola tidak ketemu", a[:40], s.count(a))
+              s = s.replace(a, b, 1)
+          open(p, "w").write(s)
+          PY
+
+          for p in "$ZP"/*.patch; do
+            b=$(basename "$p")
+            git apply --whitespace=nowarn "$p" 2>/dev/null && continue
+            if patch -p1 -F3 --no-backup-if-mismatch -s < "$p" > "$RUNNER_TEMP/pt.log" 2>&1 \
+               && [ -z "$(find drivers/block/zram mm include Documentation -name '*.rej' 2>/dev/null | head -n1)" ]; then
+              continue
+            fi
+            case "$b" in
+              *"$FIX14"*)
+                python3 "$RUNNER_TEMP/fix14.py" \
+                  && find drivers/block/zram mm -name '*.rej' -delete \
+                  && continue ;;
+            esac
+            tail -n 12 "$RUNNER_TEMP/pt.log"
+            fail "patch $b tidak bisa diterapkan"
+          done
+          find drivers/block/zram mm include Documentation -name '*.orig' -delete 2>/dev/null
+
+          # Algoritma sekunder default = zstd (hanya kalau tersedia saat device dibuat), supaya recompress langsung siap tanpa menulis recomp_algorithm
+          cat > "$RUNNER_TEMP/dsec.py" <<'PY'
+          p = "drivers/block/zram/zram_drv.c"
+          s = open(p).read()
+          a = 'static const char *default_compressor'
+          i = s.index(a); j = s.index("\n", i)
+          s = s[:j+1] + 'static const char *default_recomp_compressor = "zstd";\n' + s[j+1:]
+          g = "zram->comp_algs[prio] != default_compressor"
+          assert s.count(g) == 2, ("guard kfree", s.count(g))
+          s = s.replace(g, g + " &&\n\t    zram->comp_algs[prio] != default_recomp_compressor")
+          d = "\tcomp_algorithm_set(zram, ZRAM_PRIMARY_COMP, default_compressor);\n"
+          assert s.count(d) == 2, ("set default", s.count(d))
+          s = s.replace(d, d + "\tif (zcomp_available_algorithm(default_recomp_compressor))\n\t\tcomp_algorithm_set(zram, ZRAM_SECONDARY_COMP,\n\t\t\t\t   default_recomp_compressor);\n")
+          open(p, "w").write(s)
+          PY
+          python3 "$RUNNER_TEMP/dsec.py" || fail "patch algoritma sekunder default gagal"
+
+          grep -n "config ZRAM_MULTI_COMP" drivers/block/zram/Kconfig || fail "ZRAM_MULTI_COMP tidak ada setelah patch"
+          echo "OK: ZRAM multi-comp terpasang (20 commit, sekunder default zstd)"
+          echo "MULTICOMP_OK=true" >> "$GITHUB_ENV"
 
       - name: Cache ccache
         uses: actions/cache@v4
@@ -306,7 +393,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import os, re
-          ALGO = os.environ.get("ZRAM_ALGO", "lz4")
+          ALGO = os.environ.get("ZRAM_ALGO", "lz4").split("+")[0]
           def patch(path, pattern, repl, label, count=1):
               try:
                   s = open(path).read()
@@ -820,6 +907,13 @@ jobs:
             scripts/config --file out/.config -d PREEMPT_NONE -d PREEMPT_VOLUNTARY -e PREEMPT
           fi
 
+          # ZRAM multi-comp: mode idle butuh memory tracking (menimpa pilihan brutal_tuning yang mematikannya)
+          if [ "${MULTICOMP_OK:-false}" = "true" ]; then
+            scripts/config --file out/.config -e ZRAM_MULTI_COMP -e ZRAM_MEMORY_TRACKING \
+              -e CRYPTO_ZSTD -e ZSTD_COMPRESS -e ZSTD_DECOMPRESS
+            echo "ZRAM multi-comp: ZRAM_MULTI_COMP + ZRAM_MEMORY_TRACKING diminta aktif"
+          fi
+
           # LSE atomics (dipatch runtime lewat alternatives, aman di CPU tanpa LSE)
           if [ "${{ inputs.lse_atomics }}" = "true" ]; then
             scripts/config --file out/.config -e ARM64_LSE_ATOMICS -e ARM64_USE_LSE_ATOMICS
@@ -879,6 +973,14 @@ jobs:
           scripts/config --file out/.config -d LOCALVERSION_AUTO
 
           make "${MAKE_ARGS[@]}" olddefconfig
+
+          if [ "${MULTICOMP_OK:-false}" = "true" ]; then
+            if grep -q "^CONFIG_ZRAM_MULTI_COMP=y" out/.config && grep -q "^CONFIG_ZRAM_MEMORY_TRACKING=y" out/.config; then
+              echo "OK ZRAM multi-comp + memory tracking aktif di .config"
+            else
+              echo "::warning::ZRAM multi-comp: tidak aktif penuh di .config (cek dependensi)"
+            fi
+          fi
 
 
           if [ "${{ inputs.oplus_assist }}" = "true" ]; then
