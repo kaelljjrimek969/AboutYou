@@ -908,9 +908,10 @@ jobs:
           fi
 
           # ZRAM multi-comp: mode idle butuh memory tracking (menimpa pilihan brutal_tuning yang mematikannya)
+          # ZRAM_MEMORY_TRACKING di 5.10 depends on ZRAM && DEBUG_FS, jadi DEBUG_FS ikut dipastikan aktif
           if [ "${MULTICOMP_OK:-false}" = "true" ]; then
             scripts/config --file out/.config -e ZRAM_MULTI_COMP -e ZRAM_MEMORY_TRACKING \
-              -e CRYPTO_ZSTD -e ZSTD_COMPRESS -e ZSTD_DECOMPRESS
+              -e ZSMALLOC -e DEBUG_FS -e CRYPTO_ZSTD -e ZSTD_COMPRESS -e ZSTD_DECOMPRESS
             echo "ZRAM multi-comp: ZRAM_MULTI_COMP + ZRAM_MEMORY_TRACKING diminta aktif"
           fi
 
@@ -979,6 +980,9 @@ jobs:
               echo "OK ZRAM multi-comp + memory tracking aktif di .config"
             else
               echo "::warning::ZRAM multi-comp: tidak aktif penuh di .config (cek dependensi)"
+              echo "--- ZRAM_MULTI_COMP ---"; grep -E "ZRAM|ZSMALLOC|DEBUG_FS|CRYPTO_ZSTD|ZSTD" out/.config || true
+              grep -A8 -E "^config ZRAM_MULTI_COMP" drivers/block/zram/Kconfig || true
+              grep -A8 -E "^config ZRAM_MEMORY_TRACKING" drivers/block/zram/Kconfig || true
             fi
           fi
 
