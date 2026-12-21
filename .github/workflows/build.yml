@@ -118,6 +118,10 @@ on:
         description: "Polly + inline agresif (build lama, boros RAM, rawan crash)"
         type: boolean
         default: false
+      ngk_pack:
+        description: "Paket NGK-style (1 toggle): fs/pipe limit, THP madvise, flag ARMv8.2-A+LSE, BOE init tuning, min_free +10MB, watermark scale 30, HRT monotonic. Patch auto-skip kalau simbol tidak ada"
+        type: boolean
+        default: true
 
 env:
   KERNEL_NAME: AboutYou-1945
@@ -726,6 +730,59 @@ jobs:
           PY
           git diff -U0 net/ipv4 | grep -E '^[+-][^+-]' | grep tw_reuse || true
 
+      - name: Paket NGK (fs/pipe, THP, BOE, VM, HRT)
+        if: ${{ inputs.ngk_pack }}
+        run: |
+          python3 - <<'PY'
+          import re
+
+          def patch(key, label, paths, pattern, repl, count=0):
+              done = False
+              for path in paths:
+                  try:
+                      s = open(path).read()
+                  except FileNotFoundError:
+                      continue
+                  n, k = re.subn(pattern, repl, s, count=count, flags=re.S)
+                  if k:
+                      open(path, "w").write(n)
+                      print(f"OK {key} {label} ({path}, {k}x)")
+                      done = True
+              if not done:
+                  print(f"::warning::{key} {label}: pola tidak ketemu (dilewati, tidak fatal)")
+
+          # N4. Limit fs/pipe (NGK default): pipe max 1M, soft limit 64 page
+          patch("N4", "pipe-max-size 1M", ["fs/pipe.c"],
+                r"(unsigned int pipe_max_size = )\d+;", r"\g<1>1048576;")
+          patch("N4", "pipe-user-pages-soft 64", ["fs/pipe.c"],
+                r"(unsigned long pipe_user_pages_soft = PIPE_DEF_BUFFERS \* )\d+;",
+                r"\g<1>64;")
+
+          # N6. THP madvise: TLB miss turun untuk game besar, tanpa alokasi paksa
+          patch("N6", "THP madvise default", ["mm/huge_memory.c"],
+                r"(transparent_hugepage_flags = )(?:1 << TRANSPARENT_HUGEPAGE_FLAG|[^;]+);",
+                r"\g<1>(1 << TRANSPARENT_HUGEPAGE_FLAG) |\n\t(1 << TRANSPARENT_HUGEPAGE_MADVISE_FLAG);")
+
+          # N9. BOE init tuning: offset burst 22 -> 24 (toleransi ~1 frame lebih panjang)
+          patch("N9", "BOE burst penalty offset 24", ["kernel/sched/fair.c"],
+                r"(sched_burst_penalty_offset\s*=\s*)\d+;", r"\g<1>24;")
+
+          # M3. Min free kbytes +10 MB di atas formula default
+          patch("M3", "min_free_kbytes +10MB", ["mm/page_alloc.c"],
+                r"(new_min_free_kbytes\s*=\s*int_sqrt\(lowmem_kbytes \* 16\);)",
+                r"\g<1>\n\tnew_min_free_kbytes += 10240;")
+
+          # M4. Watermark scale 30: kswapd bangun lebih awal, kurangi direct reclaim
+          patch("M4", "watermark_scale_factor 30", ["mm/page_alloc.c"],
+                r"(int watermark_scale_factor = )\d+;", r"\g<1>30;")
+
+          # P5. HRTimers di clocksource monotonic: timer high-res lebih konsisten
+          patch("P5", "hrtimer monotonic", ["kernel/time/hrtimer.c"],
+                r"(hrtimer_resolution\s*=\s*)high_resolution_clock.resolution;",
+                r"\g<1>clocksource_default_clock->resolution;")
+          PY
+          git diff -U0 fs/pipe.c mm/huge_memory.c mm/page_alloc.c kernel/sched/fair.c kernel/time/hrtimer.c | grep -E '^[+-][^+-]' | head -n 40 || true
+
       - name: Oplus Sched Assist (driver mandiri dari crown-main)
         if: ${{ inputs.oplus_assist }}
         run: |
@@ -969,13 +1026,6 @@ jobs:
             fi
           fi
 
-          # Debug off: kalau defconfig source membawa config debug, performa bisa turun drastis.
-          # KALLSYMS / KALLSYMS_ALL dibiarkan: KernelSU butuh lookup symbol.
-          scripts/config --file out/.config -d KASAN -d KCSAN -d UBSAN -d KFENCE \
-            -d DEBUG_PAGEALLOC -d SLUB_DEBUG -d DEBUG_LIST -d LOCKDEP -d PROVE_LOCKING \
-            -d DEBUG_INFO -d SCHED_DEBUG -d SCHEDSTATS
-          echo "Debug config dimatikan (KASAN/KCSAN/UBSAN/KFENCE/LOCKDEP/DEBUG_INFO/SCHED_DEBUG/SCHEDSTATS)"
-
           # Nama kernel
           scripts/config --file out/.config --set-str LOCALVERSION "-${KERNEL_LOCALVERSION}"
           scripts/config --file out/.config -d LOCALVERSION_AUTO
@@ -1010,6 +1060,16 @@ jobs:
             mtune) KCF="$KCF -mtune=cortex-a76" ;;
             mcpu)  KCF="$KCF -mcpu=cortex-a76" ;;
           esac
+
+          # N8. ARMv8.2-A + LSE (A76/A55 punya LSE; feature di-patch runtime lewat alternatives)
+          if [ "${{ inputs.ngk_pack }}" = "true" ]; then
+            N8F="-march=armv8.2-a+dotprod+fp16+crypto+lse"
+            # outline-atomics memanggil helper libgcc yang tidak ada di kernel: matikan kalau didukung
+            if echo 'int x;' | clang -x c -c - -o /dev/null $N8F -mno-outline-atomics 2>/dev/null; then
+              N8F="$N8F -mno-outline-atomics"
+            fi
+            KCF="$KCF $N8F"
+          fi
 
           # Polly + inline (dicek dulu, karena tidak semua clang punya Polly)
           if [ "${{ inputs.polly_inline }}" = "true" ]; then
