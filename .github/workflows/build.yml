@@ -812,6 +812,23 @@ jobs:
           tail -n 5 drivers/Makefile
           grep -n "oplus_sched_assist" drivers/Kconfig drivers/Makefile
 
+        - name: Tambah NTSYNC (backport dari Linux v6.14)
+        run: |
+          set -e
+          if [ -f drivers/misc/ntsync.c ] && grep -q "config NTSYNC" drivers/misc/Kconfig; then
+            echo "NTSYNC sudah ada di source, dilewati"; exit 0
+          fi
+          U=https://raw.githubusercontent.com/torvalds/linux/v6.14
+          curl -fLSs "$U/drivers/misc/ntsync.c" -o drivers/misc/ntsync.c
+          curl -fLSs "$U/include/uapi/linux/ntsync.h" -o include/uapi/linux/ntsync.h
+          echo "2fb92d6befb6a67cfba3ccab51bd65bc313994fe5c20c1223d3b79cb74129e45  drivers/misc/ntsync.c" | sha256sum -c -
+          echo "006437ee52a3e04f921df77081eb5c21c44c71f598b10ac534c6ef9e78296262  include/uapi/linux/ntsync.h" | sha256sum -c -
+          # 5.10 belum punya lockdep_assert()
+          sed -i '/#include <uapi\/linux\/ntsync.h>/a #ifndef lockdep_assert\n#define lockdep_assert(c) do { } while (0)\n#endif' drivers/misc/ntsync.c
+          echo 'obj-$(CONFIG_NTSYNC) += ntsync.o' >> drivers/misc/Makefile
+          sed -i '/^endmenu/i config NTSYNC\n\ttristate "NT synchronization primitive emulation"\n\tdefault y\n' drivers/misc/Kconfig
+          echo "OK NTSYNC terpasang"
+
       - name: Info versi kernel
         run: |
           make kernelversion
