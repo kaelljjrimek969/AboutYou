@@ -969,6 +969,13 @@ jobs:
             fi
           fi
 
+          # Debug off: kalau defconfig source membawa config debug, performa bisa turun drastis.
+          # KALLSYMS / KALLSYMS_ALL dibiarkan: KernelSU butuh lookup symbol.
+          scripts/config --file out/.config -d KASAN -d KCSAN -d UBSAN -d KFENCE \
+            -d DEBUG_PAGEALLOC -d SLUB_DEBUG -d DEBUG_LIST -d LOCKDEP -d PROVE_LOCKING \
+            -d DEBUG_INFO -d SCHED_DEBUG -d SCHEDSTATS
+          echo "Debug config dimatikan (KASAN/KCSAN/UBSAN/KFENCE/LOCKDEP/DEBUG_INFO/SCHED_DEBUG/SCHEDSTATS)"
+
           # Nama kernel
           scripts/config --file out/.config --set-str LOCALVERSION "-${KERNEL_LOCALVERSION}"
           scripts/config --file out/.config -d LOCALVERSION_AUTO
