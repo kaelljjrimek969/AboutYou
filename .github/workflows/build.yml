@@ -758,11 +758,6 @@ jobs:
                 r"(unsigned long pipe_user_pages_soft = PIPE_DEF_BUFFERS \* )\d+;",
                 r"\g<1>64;")
 
-          # N6. THP madvise: TLB miss turun untuk game besar, tanpa alokasi paksa
-          patch("N6", "THP madvise default", ["mm/huge_memory.c"],
-                r"(transparent_hugepage_flags = )(?:1 << TRANSPARENT_HUGEPAGE_FLAG|[^;]+);",
-                r"\g<1>(1 << TRANSPARENT_HUGEPAGE_FLAG) |\n\t(1 << TRANSPARENT_HUGEPAGE_MADVISE_FLAG);")
-
           # N9. BOE init tuning: offset burst 22 -> 24 (toleransi ~1 frame lebih panjang)
           patch("N9", "BOE burst penalty offset 24", ["kernel/sched/fair.c"],
                 r"(sched_burst_penalty_offset\s*=\s*)\d+;", r"\g<1>24;")
