@@ -812,7 +812,7 @@ jobs:
           tail -n 5 drivers/Makefile
           grep -n "oplus_sched_assist" drivers/Kconfig drivers/Makefile
 
-        - name: Tambah NTSYNC (backport dari Linux v6.14)
+      - name: Tambah NTSYNC (backport dari Linux v6.14)
         run: |
           set -e
           if [ -f drivers/misc/ntsync.c ] && grep -q "config NTSYNC" drivers/misc/Kconfig; then
