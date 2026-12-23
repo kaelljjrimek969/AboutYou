@@ -774,7 +774,7 @@ jobs:
       - name: Thermal spoof 15°C + disable thermal throttling
         if: ${{ inputs.thermal_spoof }}
         run: |
-          python3 - <<'PY'
+          cat > "$RUNNER_TEMP/thermal_spoof.py" <<'PYEOF'
           import re, os
 
           def patch_file(path, pattern, repl, label, count=0):
@@ -794,7 +794,7 @@ jobs:
           try:
               s = open(p).read()
           except FileNotFoundError:
-              print(f"::warning::thermal_core.c tidak ada"); s = ""
+              print("::warning::thermal_core.c tidak ada"); s = ""
 
           if s:
               marker = "static int thermal_zone_get_temp(struct thermal_zone_device *tz, int *temp)"
@@ -802,17 +802,16 @@ jobs:
               if idx != -1:
                   brace = s.find("{", idx)
                   if brace != -1:
-                      inject = """
-  /* Thermal spoof: return fake temperature if enabled */
-  extern int thermal_spoof_enabled;
-  extern int thermal_spoof_temp;
-  if (thermal_spoof_enabled && thermal_spoof_temp >= 0) {
-      *temp = thermal_spoof_temp;
-      mutex_unlock(&tz->lock);
-      return 0;
-  }
-
-"""
+                      inject = (
+                          "\n  /* Thermal spoof: return fake temperature if enabled */\n"
+                          "  extern int thermal_spoof_enabled;\n"
+                          "  extern int thermal_spoof_temp;\n"
+                          "  if (thermal_spoof_enabled && thermal_spoof_temp >= 0) {\n"
+                          "      *temp = thermal_spoof_temp;\n"
+                          "      mutex_unlock(&tz->lock);\n"
+                          "      return 0;\n"
+                          "  }\n"
+                      )
                       s = s[:brace+1] + inject + s[brace+1:]
                       open(p, "w").write(s)
                       print("OK thermal_zone_get_temp spoof inject")
@@ -828,77 +827,75 @@ jobs:
               if idx == -1:
                   idx = len(s)
 
-              spoof_code = '''
-
-/* ===== Thermal Spoof (AboutYou-1945) ===== */
-static int thermal_spoof_enabled = 0;
-static int thermal_spoof_temp = 15000; /* millicelsius = 15°C */
-
-static ssize_t thermal_spoof_enabled_show(struct kobject *kobj,
-        struct kobj_attribute *attr, char *buf)
-{
-    return sprintf(buf, "%d\\n", thermal_spoof_enabled);
-}
-
-static ssize_t thermal_spoof_enabled_store(struct kobject *kobj,
-        struct kobj_attribute *attr, const char *buf, size_t count)
-{
-    int val;
-    if (kstrtoint(buf, 10, &val) == 0)
-        thermal_spoof_enabled = !!val;
-    return count;
-}
-static struct kobj_attribute thermal_spoof_enabled_attr =
-    __ATTR_RW(thermal_spoof_enabled);
-
-static ssize_t thermal_spoof_temp_show(struct kobject *kobj,
-        struct kobj_attribute *attr, char *buf)
-{
-    return sprintf(buf, "%d\\n", thermal_spoof_temp);
-}
-
-static ssize_t thermal_spoof_temp_store(struct kobject *kobj,
-        struct kobj_attribute *attr, const char *buf, size_t count)
-{
-    int val;
-    if (kstrtoint(buf, 10, &val) == 0 && val >= 0)
-        thermal_spoof_temp = val;
-    return count;
-}
-static struct kobj_attribute thermal_spoof_temp_attr =
-    __ATTR_RW(thermal_spoof_temp);
-
-static struct attribute *thermal_spoof_attrs[] = {
-    &thermal_spoof_enabled_attr.attr,
-    &thermal_spoof_temp_attr.attr,
-    NULL
-};
-static struct attribute_group thermal_spoof_group = {
-    .attrs = thermal_spoof_attrs,
-};
-
-static struct kobject *thermal_spoof_kobj;
-
-static int __init thermal_spoof_init(void)
-{
-    thermal_spoof_kobj = kobject_create_and_add("thermal_spoof", kernel_kobj);
-    if (!thermal_spoof_kobj)
-        return -ENOMEM;
-    if (sysfs_create_group(thermal_spoof_kobj, &thermal_spoof_group)) {
-        kobject_put(thermal_spoof_kobj);
-        return -EINVAL;
-    }
-    return 0;
-}
-late_initcall(thermal_spoof_init);
-
-module_param(thermal_spoof_enabled, int, 0644);
-MODULE_PARM_DESC(thermal_spoof_enabled, "Enable thermal temperature spoofing (0/1)");
-module_param(thermal_spoof_temp, int, 0644);
-MODULE_PARM_DESC(thermal_spoof_temp, "Spoofed temperature in millicelsius (default 15000 = 15°C)");
-
-'''
-              s = s[:idx] + spoof_code + "\\n" + s[idx:]
+              spoof_code = (
+                  "\n\n/* ===== Thermal Spoof (AboutYou-1945) ===== */\n"
+                  "static int thermal_spoof_enabled = 0;\n"
+                  "static int thermal_spoof_temp = 15000; /* millicelsius = 15\xb0C */\n"
+                  "\n"
+                  "static ssize_t thermal_spoof_enabled_show(struct kobject *kobj,\n"
+                  "        struct kobj_attribute *attr, char *buf)\n"
+                  "{\n"
+                  "    return sprintf(buf, \"%d\\n\", thermal_spoof_enabled);\n"
+                  "}\n"
+                  "\n"
+                  "static ssize_t thermal_spoof_enabled_store(struct kobject *kobj,\n"
+                  "        struct kobj_attribute *attr, const char *buf, size_t count)\n"
+                  "{\n"
+                  "    int val;\n"
+                  "    if (kstrtoint(buf, 10, &val) == 0)\n"
+                  "        thermal_spoof_enabled = !!val;\n"
+                  "    return count;\n"
+                  "}\n"
+                  "static struct kobj_attribute thermal_spoof_enabled_attr =\n"
+                  "    __ATTR_RW(thermal_spoof_enabled);\n"
+                  "\n"
+                  "static ssize_t thermal_spoof_temp_show(struct kobject *kobj,\n"
+                  "        struct kobj_attribute *attr, char *buf)\n"
+                  "{\n"
+                  "    return sprintf(buf, \"%d\\n\", thermal_spoof_temp);\n"
+                  "}\n"
+                  "\n"
+                  "static ssize_t thermal_spoof_temp_store(struct kobject *kobj,\n"
+                  "        struct kobj_attribute *attr, const char *buf, size_t count)\n"
+                  "{\n"
+                  "    int val;\n"
+                  "    if (kstrtoint(buf, 10, &val) == 0 && val >= 0)\n"
+                  "        thermal_spoof_temp = val;\n"
+                  "    return count;\n"
+                  "}\n"
+                  "static struct kobj_attribute thermal_spoof_temp_attr =\n"
+                  "    __ATTR_RW(thermal_spoof_temp);\n"
+                  "\n"
+                  "static struct attribute *thermal_spoof_attrs[] = {\n"
+                  "    &thermal_spoof_enabled_attr.attr,\n"
+                  "    &thermal_spoof_temp_attr.attr,\n"
+                  "    NULL\n"
+                  "};\n"
+                  "static struct attribute_group thermal_spoof_group = {\n"
+                  "    .attrs = thermal_spoof_attrs,\n"
+                  "};\n"
+                  "\n"
+                  "static struct kobject *thermal_spoof_kobj;\n"
+                  "\n"
+                  "static int __init thermal_spoof_init(void)\n"
+                  "{\n"
+                  "    thermal_spoof_kobj = kobject_create_and_add(\"thermal_spoof\", kernel_kobj);\n"
+                  "    if (!thermal_spoof_kobj)\n"
+                  "        return -ENOMEM;\n"
+                  "    if (sysfs_create_group(thermal_spoof_kobj, &thermal_spoof_group)) {\n"
+                  "        kobject_put(thermal_spoof_kobj);\n"
+                  "        return -EINVAL;\n"
+                  "    }\n"
+                  "    return 0;\n"
+                  "}\n"
+                  "late_initcall(thermal_spoof_init);\n"
+                  "\n"
+                  "module_param(thermal_spoof_enabled, int, 0644);\n"
+                  "MODULE_PARM_DESC(thermal_spoof_enabled, \"Enable thermal temperature spoofing (0/1)\");\n"
+                  "module_param(thermal_spoof_temp, int, 0644);\n"
+                  "MODULE_PARM_DESC(thermal_spoof_temp, \"Spoofed temperature in millicelsius (default 15000 = 15\xb0C)\");\n"
+              )
+              s = s[:idx] + spoof_code + "\n" + s[idx:]
               open(p, "w").write(s)
               print("OK thermal_spoof sysfs + module_param")
 
@@ -913,12 +910,12 @@ MODULE_PARM_DESC(thermal_spoof_temp, "Spoofed temperature in millicelsius (defau
               marker = "struct thermal_zone_device {"
               idx = s.find(marker)
               if idx != -1:
-                  inject = """
-/* Thermal spoof support (AboutYou-1945) */
-extern int thermal_spoof_enabled;
-extern int thermal_spoof_temp;
-
-"""
+                  inject = (
+                      "\n/* Thermal spoof support (AboutYou-1945) */\n"
+                      "extern int thermal_spoof_enabled;\n"
+                      "extern int thermal_spoof_temp;\n"
+                      "\n"
+                  )
                   s = s[:idx] + inject + s[idx:]
                   open(hdr, "w").write(s)
                   print("OK thermal.h extern decl")
@@ -935,25 +932,26 @@ extern int thermal_spoof_temp;
                   marker = "config THERMAL_HWMON"
                   idx = s.find(marker)
                   if idx != -1:
-                      inject = """config THERMAL_SPOOF
-    bool "Thermal temperature spoofing (fake temperature)"
-    depends on THERMAL
-    default n
-    help
-      Enable kernel parameter and sysfs interface to spoof thermal
-      zone temperatures. Useful for preventing thermal throttling
-      during gaming. Default spoof temp: 15°C (15000 millicelsius).
-      Control via: thermal.spoof_temp=15000 thermal_spoof_enabled=1
-      Or at runtime: /sys/kernel/thermal_spoof/
-
-"""
+                      inject = (
+                          "config THERMAL_SPOOF\n"
+                          '    bool "Thermal temperature spoofing (fake temperature)"\n'
+                          "    depends on THERMAL\n"
+                          "    default n\n"
+                          "    help\n"
+                          "      Enable kernel parameter and sysfs interface to spoof thermal\n"
+                          "      zone temperatures. Useful for preventing thermal throttling\n"
+                          "      during gaming. Default spoof temp: 15\xb0C (15000 millicelsius).\n"
+                          "      Control via: thermal.spoof_temp=15000 thermal_spoof_enabled=1\n"
+                          "      Or at runtime: /sys/kernel/thermal_spoof/\n"
+                          "\n"
+                      )
                       s = s[:idx] + inject + s[idx:]
                       open(kconfig, "w").write(s)
                       print(f"OK {kconfig} THERMAL_SPOOF")
                   else:
                       print(f"::warning::{kconfig}: marker THERMAL_HWMON tidak ketemu")
-
-          PY
+          PYEOF
+          python3 "$RUNNER_TEMP/thermal_spoof.py"
 
       - name: Info versi kernel
         run: |
