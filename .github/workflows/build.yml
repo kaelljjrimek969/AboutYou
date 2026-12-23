@@ -85,10 +85,6 @@ on:
         description: "Paket smooth (patch kode, risiko rendah): nr_migrate 16, SLUB cpu partial"
         type: boolean
         default: true
-      pack4:
-        description: "Paket 4 (risiko rendah): crypto ARM64 CE/NEON, ZRAM writeback off, tcp_tw_reuse, AUTOGROUP off"
-        type: boolean
-        default: true
       zram_algo:
         description: "Algoritma ZRAM default. lz4+zstd = MULTI-COMP (backport openEuler): lz4 utama, halaman idle direkompres zstd lewat sysfs recompress (butuh modul pemicu). ROM bisa menimpa algoritma lewat sysfs"
         type: choice
@@ -120,10 +116,6 @@ on:
         default: false
       ngk_pack:
         description: "Paket NGK-style (1 toggle): fs/pipe limit, THP madvise, flag ARMv8.2-A+LSE, BOE init tuning, min_free +10MB, watermark scale 30, HRT monotonic. Patch auto-skip kalau simbol tidak ada"
-        type: boolean
-        default: true
-      thermal_spoof:
-        description: "Disable thermal throttling + spoof suhu 15°C (sysfs + kernel param)"
         type: boolean
         default: true
 
@@ -664,7 +656,7 @@ jobs:
           git diff -U0 mm/vmscan.c kernel/sched/core.c kernel/sched/fair.c | grep -E '^[+-][^+-]' | grep -E 'nr_migrate' || true
 
       - name: Paket 4 (tcp_tw_reuse)
-        if: ${{ inputs.pack4 }}
+        if: ${{ inputs.ngk_pack }}
         run: |
           python3 - <<'PY'
           import re
@@ -772,7 +764,6 @@ jobs:
           echo "OK NTSYNC terpasang"
 
       - name: Thermal spoof 15°C + disable thermal throttling
-        if: ${{ inputs.thermal_spoof }}
         run: |
           cat > "$RUNNER_TEMP/thermal_spoof.py" <<'PYEOF'
           import re, os
@@ -1146,7 +1137,7 @@ jobs:
           fi
 
           # Paket 4: crypto ARM64 CE/NEON, zram writeback off, autogroup off
-          if [ "${{ inputs.pack4 }}" = "true" ]; then
+          if [ "${{ inputs.ngk_pack }}" = "true" ]; then
             scripts/config --file out/.config \
               -e ARM64_CRYPTO -e CRYPTO_AES_ARM64_CE -e CRYPTO_AES_ARM64_CE_BLK \
               -e CRYPTO_SHA2_ARM64_CE -e CRYPTO_CHACHA20_NEON \
@@ -1163,19 +1154,17 @@ jobs:
             fi
           fi
 
-          # Thermal spoof config
-          if [ "${{ inputs.thermal_spoof }}" = "true" ]; then
-            scripts/config --file out/.config -e THERMAL_SPOOF 2>/dev/null || true
-            # Disable thermal throttling governors
-            scripts/config --file out/.config \
-              -d THERMAL_GOV_STEP_WISE -d THERMAL_GOV_FAIR_SHARE \
-              -d THERMAL_GOV_USER_SPACE -d THERMAL_GOV_POWER_ALLOCATOR \
-              -d THERMAL_GOV_BANG_BANG 2>/dev/null || true
-            # Keep thermal core + OF + writable trips
-            scripts/config --file out/.config \
-              -e THERMAL -e THERMAL_OF -e THERMAL_WRITABLE_TRIPS 2>/dev/null || true
-            echo "Thermal spoof config applied"
-          fi
+          # Thermal spoof config (always enabled)
+          scripts/config --file out/.config -e THERMAL_SPOOF 2>/dev/null || true
+          # Disable thermal throttling governors
+          scripts/config --file out/.config \
+            -d THERMAL_GOV_STEP_WISE -d THERMAL_GOV_FAIR_SHARE \
+            -d THERMAL_GOV_USER_SPACE -d THERMAL_GOV_POWER_ALLOCATOR \
+            -d THERMAL_GOV_BANG_BANG 2>/dev/null || true
+          # Keep thermal core + OF + writable trips
+          scripts/config --file out/.config \
+            -e THERMAL -e THERMAL_OF -e THERMAL_WRITABLE_TRIPS 2>/dev/null || true
+          echo "Thermal spoof config applied"
 
           # Nama kernel
           scripts/config --file out/.config --set-str LOCALVERSION "-${KERNEL_LOCALVERSION}"
@@ -1203,12 +1192,10 @@ jobs:
             fi
           fi
 
-          if [ "${{ inputs.thermal_spoof }}" = "true" ]; then
-            if grep -q "^CONFIG_THERMAL_SPOOF=y" out/.config; then
-              echo "OK THERMAL_SPOOF aktif di .config"
-            else
-              echo "::warning::THERMAL_SPOOF: tidak aktif di .config"
-            fi
+          if grep -q "^CONFIG_THERMAL_SPOOF=y" out/.config; then
+            echo "OK THERMAL_SPOOF aktif di .config"
+          else
+            echo "::warning::THERMAL_SPOOF: tidak aktif di .config"
           fi
 
           # Susun KCFLAGS
