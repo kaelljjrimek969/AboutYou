@@ -122,16 +122,17 @@ on:
         description: "Paket NGK-style (1 toggle): fs/pipe limit, THP madvise, flag ARMv8.2-A+LSE, BOE init tuning, min_free +10MB, watermark scale 30, HRT monotonic. Patch auto-skip kalau simbol tidak ada"
         type: boolean
         default: true
+      thermal_spoof:
+        description: "Disable thermal throttling + spoof suhu 15°C (sysfs + kernel param)"
+        type: boolean
+        default: true
 
 env:
   KERNEL_NAME: AboutYou-1945
-  # Nama yang tampil di HP (uname -r)
   KERNEL_LOCALVERSION: AboutYou-1945
   ARCH: arm64
-  # KernelSU-Next: branch next = terbaru. Ganti ke tag stabil kalau next gagal build
   KSU_REPO: KernelSU-Next/KernelSU-Next
   KSU_BRANCH: next
-  # Kosong = tag stabil terbaru. Isi "next" kalau mau branch dev
   KSU_REF: ""
   ANYKERNEL_REPO: https://github.com/osm0sis/AnyKernel3
   TZ: Asia/Jakarta
@@ -147,7 +148,6 @@ jobs:
         with:
           repository: ${{ inputs.source_repo }}
           ref: ${{ inputs.source_ref }}
-          # Kalau repo source private, buat secret GH_PAT (token dengan akses read repo itu)
           token: ${{ secrets.GH_PAT || github.token }}
           fetch-depth: 1
           submodules: recursive
@@ -185,7 +185,6 @@ jobs:
             git clean -fdq
             exit 0
           }
-          # 20 commit berurutan: seri "zram: Support multiple compression streams" + perbaikan susulan
           SHAS="8181e8a7b261a41fa124732e04a98d4d0fd36838 4f0e43dda09b6ffc1f6881dd7b607b1f9bdc5391 0ef6e28a321f0fd1df0afe445f24d9d7860a0908 c19a86db561521ffd880324ec82de8a16d37762a 75cd43470fe8373e5145b1b7ed724b85cb706dad 2f36b30ea0af5fe4b2e6b87e3eb87b84fc29e6b9 54b2a388cf5b479921ae7ec232c73e184f8ac974 851355d94c0a5c981ff17d3c7cc8815e0f51a026 3eecb330003b00236c245bb26d7a4479f1ab3e86 936f8b3ea4371d2a3add4de35599a48011da1f32 bfad37fcc5e8cd95f0fbe0e20de721e4fd7719b7 1067c4400a7e7b8ddb84a98ff70f9517684dd201 2ff365b388955ba5389fcb1d6435bbda554f1cfa 507302270f7270a161e5206f350a778dab07b4e7 f1e6c5483e90edfe6ad4b49895b0e0ddc42ec74c 84f941bab69b835eebfd830f88cc80ab6cb71904 f104fa0e0ae80c2423f1eedacfe11f65ed9111dd ce181ccd2de864d879da5907480a4e050d6501f8 48725698548b31cde64a20e5b8f7f14266db3f0c 422df59791720b2c7427fbd7cb728694343f1f3a"
           FIX14="507302270f7270a161e5206f350a778dab07b4e7"
           OE="$RUNNER_TEMP/oe"
@@ -203,7 +202,6 @@ jobs:
             [ -s "$ZP/$n-$c.patch" ] || fail "patch $c kosong"
           done
 
-          # Hunk di patch zsmalloc ERR_PTR tidak cocok dengan kode Android (ada __GFP_CMA): diterapkan lewat skrip
           cat > "$RUNNER_TEMP/fix14.py" <<'PY'
           p = "drivers/block/zram/zram_drv.c"
           s = open(p).read()
@@ -239,7 +237,6 @@ jobs:
           done
           find drivers/block/zram mm include Documentation -name '*.orig' -delete 2>/dev/null
 
-          # Algoritma sekunder default = zstd (hanya kalau tersedia saat device dibuat), supaya recompress langsung siap tanpa menulis recomp_algorithm
           cat > "$RUNNER_TEMP/dsec.py" <<'PY'
           p = "drivers/block/zram/zram_drv.c"
           s = open(p).read()
@@ -366,11 +363,9 @@ jobs:
           cpufreq_governor_exit(cpufreq_gov_kaelltzyy);
           EOF
 
-          # Makefile
           sed -i '/cpufreq_performance.o/a obj-$(CONFIG_CPU_FREQ_GOV_KAELLTZYY)\t+= cpufreq_kaelltzyy.o' drivers/cpufreq/Makefile
           grep -n kaelltzyy drivers/cpufreq/Makefile
 
-          # Kconfig
           python3 - <<'PY'
           p = "drivers/cpufreq/Kconfig"
           s = open(p).read()
@@ -408,47 +403,31 @@ jobs:
                   print(f"::warning::{label}: pola tidak ketemu di {path}"); return
               open(path, "w").write(n); print(f"OK {label}")
 
-          # Dirty ratio 10%, background 5%
           patch("mm/page-writeback.c", r"int vm_dirty_ratio = \d+;", "int vm_dirty_ratio = 10;", "dirty_ratio")
           patch("mm/page-writeback.c", r"int dirty_background_ratio = \d+;", "int dirty_background_ratio = 5;", "dirty_background_ratio")
-          # Writeback interval 3s, expire 5s (centisecs)
           patch("mm/page-writeback.c", r"(dirty_writeback_interval\s*=\s*)[^;]+;", r"\g<1>3 * 100;", "writeback_interval")
           patch("mm/page-writeback.c", r"(dirty_expire_interval\s*=\s*)[^;]+;", r"\g<1>5 * 100;", "dirty_expire")
-          # VFS cache pressure 50
           patch("fs/dcache.c", r"(sysctl_vfs_cache_pressure\s+__read_mostly\s*=\s*)\d+;", r"\g<1>50;", "vfs_cache_pressure")
-          # Swappiness default 20
           patch("mm/vmscan.c", r"int vm_swappiness = \d+;", "int vm_swappiness = 20;", "swappiness_default")
-          # Min free kbytes +5 MB
           patch("mm/page_alloc.c",
                 r"(new_min_free_kbytes\s*=\s*int_sqrt\(lowmem_kbytes\s*\*\s*16\);)",
                 r"\g<1>\n\tnew_min_free_kbytes += 5120;", "min_free_kbytes")
-
-          # Watermark scale 30: kswapd bangun lebih awal, kurangi direct reclaim (stutter)
           patch("mm/page_alloc.c", r"(int watermark_scale_factor\s*=\s*)\d+;", r"\g<1>30;", "watermark_scale_factor")
-          # Watermark boost off: kswapd tidak agresif reclaim berlebihan setelah fragmentasi
           patch("mm/page_alloc.c", r"(int watermark_boost_factor[^=;]*=\s*)\d+;", r"\g<1>0;", "watermark_boost_factor")
-          # Tanpa dump semua task saat OOM (hindari stall panjang)
           patch("mm/oom_kill.c", r"(int sysctl_oom_dump_tasks\s*=\s*)\d+;", r"\g<1>0;", "oom_dump_tasks")
-          # max_map_count 262144: game besar (Unity/Unreal) tidak mentok limit mmap
           patch("include/linux/mm.h",
                 r"(#define DEFAULT_MAX_MAP_COUNT\s+)\(USHRT_MAX - MAPCOUNT_ELF_CORE_MARGIN\)",
                 r"\g<1>262144", "max_map_count")
-          # Read-ahead I/O 512KB (default 128KB): loading asset/map game lebih cepat
           patch("include/linux/mm.h", r"(VM_READAHEAD_PAGES\s+\(SZ_)128K", r"\g<1>512K", "readahead_512k")
-
-          # ZRAM: default compressor di kernel 5.10 hardcoded di zram_drv.c (Kconfig ZRAM_DEF_COMP_* baru ada di 5.11+)
           patch("drivers/block/zram/zram_drv.c",
                 r'(default_compressor\s*=\s*)"[^"]*"\s*;',
                 r'\g<1>"' + ALGO + '";', "zram_default_" + ALGO)
-          # ZRAM: kalau vendor/Android menulis algoritma lain lewat sysfs, tetap paksa algoritma pilihan (fallback aman kalau tidak tersedia)
           patch("drivers/block/zram/zram_drv.c",
                 r'strcpy\(zram->compressor, compressor\);',
                 'strcpy(zram->compressor, zcomp_available_algorithm("%s") ? "%s" : compressor);' % (ALGO, ALGO),
                 "zram_force_" + ALGO)
-          # Page cluster 0: tanpa swap readahead (percuma di zram)
           patch("mm/swap.c", r"page_cluster = \d+;", "page_cluster = 0;", "page_cluster", count=0)
 
-          # Proactive compaction: helper dipanggil governor kaelltzyy saat start
           try:
               c = open("mm/compaction.c").read()
               if "kaelltzyy_compact_memory" not in c:
@@ -491,20 +470,15 @@ jobs:
                   print(f"::warning::{label}: pola tidak ketemu (dilewati, tidak fatal)")
 
           sched = ["kernel/sched/fair.c", "kernel/sched/core.c", "kernel/sched/sched.h"]
-          # Latency scheduler lebih rapat: respons input/frame lebih cepat
           patch(sched, r"(sysctl_sched_latency\s*=\s*)\d+(?:ULL|UL);", r"\g<1>3000000ULL;", "sched_latency 3ms")
           patch(sched, r"(sysctl_sched_min_granularity\s*=\s*)\d+(?:ULL|UL);", r"\g<1>400000ULL;", "sched_min_granularity 0.4ms")
           patch(sched, r"(sysctl_sched_wakeup_granularity\s*=\s*)\d+(?:ULL|UL);", r"\g<1>500000UL;", "sched_wakeup_granularity 0.5ms")
-          # Task lebih cepat boleh migrasi antar core
           patch(sched, r"(sysctl_sched_migration_cost\s*=\s*)\d+(?:ULL|UL);", r"\g<1>200000UL;", "sched_migration_cost 0.2ms")
-          # EAS off (opsional, toggle eas_off): task game lebih sering ke core besar, hemat energi diabaikan
           if os.environ.get("EAS_OFF") == "true":
               patch(["kernel/sched/topology.c"], r"(sysctl_sched_energy_aware\s*=\s*)1;", r"\g<1>0;", "eas_off")
           else:
               print("EAS dibiarkan nyala (eas_off = false)")
-          # TCP: jangan reset congestion window setelah koneksi idle (game online, lompat ping)
           patch(["net/ipv4/tcp_ipv4.c"], r"(sysctl_tcp_slow_start_after_idle\s*=\s*)1;", r"\g<1>0;", "tcp_slow_start_after_idle_off")
-          # BORE: toleransi burst 22 -> 24 (~4ms -> ~16ms): thread game yang jalan ~1 frame tidak dipenalti prioritasnya
           patch(["kernel/sched/fair.c"], r"(sched_burst_penalty_offset\s*=\s*)\d+;", r"\g<1>24;", "bore_penalty_offset 24")
           PY
           echo "--- ringkasan perubahan source ---"
@@ -524,12 +498,10 @@ jobs:
           except FileNotFoundError:
               print("::warning::sugov: file tidak ada (dilewati)"); raise SystemExit
           total = 0
-          # Versi split up/down (ACK / CAF)
           s, k1 = re.subn(r"(tunables->up_rate_limit_us\s*=\s*)[^;]+;", r"\g<1>500;", s)
           s, k2 = re.subn(r"(tunables->down_rate_limit_us\s*=\s*)[^;]+;", r"\g<1>20000;", s)
           total += k1 + k2
           if k1 == 0 and k2 == 0:
-              # Versi mainline: satu rate_limit_us untuk dua arah
               s, k3 = re.subn(r"(tunables->rate_limit_us\s*=\s*)[^;]+;", r"\g<1>1000;", s)
               total += k3
               if k3:
@@ -604,38 +576,24 @@ jobs:
               if not done:
                   print(f"::warning::{key} {label}: pola tidak ketemu (dilewati, tidak fatal)")
 
-          # 1. Tunable scaling NONE: latency/granularity dipakai persis seperti ditulis
-          #    (default LOG mengalikan nilai ~x4 di HP 8 core)
           patch("1", "sched_tunable_scaling NONE", ["kernel/sched/fair.c"],
                 r"(sysctl_sched_tunable_scaling\s*=\s*)SCHED_TUNABLESCALING_LOG;",
                 r"\g<1>SCHED_TUNABLESCALING_NONE;")
-
-          # 4. IOWAIT boost minimum 1/8 -> 1/4 kapasitas (loading asset naik frekuensi lebih cepat)
           patch("4", "iowait_boost_min 1/4", ["kernel/sched/cpufreq_schedutil.c"],
                 r"(#define\s+IOWAIT_BOOST_MIN\s+\(SCHED_CAPACITY_SCALE\s*/\s*)8\)",
                 r"\g<1>4)")
-
-          # 7. netdev_budget 300 -> 600
           patch("7", "netdev_budget 600", ["net/core/dev.c"],
                 r"(int\s+netdev_budget\s+__read_mostly\s*=\s*)300;",
                 r"\g<1>600;")
-
-          # 8. TCP MTU probing aktif saat blackhole terdeteksi
           patch("8", "tcp_mtu_probing 1", ["net/ipv4/tcp_ipv4.c"],
                 r"(sysctl_tcp_mtu_probing\s*=\s*)0;",
                 r"\g<1>1;")
-
-          # 9. tcp_notsent_lowat 128KB
           patch("9", "tcp_notsent_lowat 128K", ["net/ipv4/tcp_ipv4.c", "net/ipv4/tcp.c"],
                 r"(sysctl_tcp_notsent_lowat\s*=\s*)UINT_MAX;",
                 r"\g<1>131072;")
-
-          # 10. Proactive compaction dimatikan (kompaksi tetap dipicu governor kaelltzyy saat game mulai)
           patch("10", "compaction_proactiveness 0", ["mm/compaction.c"],
                 r"(sysctl_compaction_proactiveness\s*=\s*)\d+;",
                 r"\g<1>0;")
-
-          # 11. extfrag_threshold 500 -> 700 (kernel lebih jarang compaction langsung, kurangi stall alokasi)
           patch("11", "extfrag_threshold 700", ["mm/compaction.c"],
                 r"(sysctl_extfrag_threshold\s*=\s*)500;",
                 r"\g<1>700;")
@@ -664,13 +622,10 @@ jobs:
               if not done:
                   print(f"::warning::{key} {label}: pola tidak ketemu (dilewati, tidak fatal)")
 
-          # a. RCU: callback batch lebih besar, kurangi overhead softirq
           patch("a", "rcu blimit 20", ["kernel/rcu/tree.c"],
                 r"(static\s+long\s+blimit\s*=\s*)\d+;", r"\g<1>20;")
           patch("a", "rcu qhimark 20000", ["kernel/rcu/tree.c"],
                 r"(static\s+long\s+qhimark\s*=\s*)\d+;", r"\g<1>20000;")
-
-          # b. Net: backlog lebih panjang, TCP tidak cache metrics (jaringan seluler berubah-ubah)
           patch("b", "netdev_max_backlog 2000", ["net/core/dev.c"],
                 r"(int\s+netdev_max_backlog\s+__read_mostly\s*=\s*)\d+;", r"\g<1>2000;")
           patch("b", "tcp_no_metrics_save 1", ["net/ipv4/tcp_metrics.c", "net/ipv4/tcp_ipv4.c"],
@@ -701,7 +656,6 @@ jobs:
               if not done:
                   print(f"::warning::{label}: pola tidak ketemu (dilewati, tidak fatal)")
 
-          # Load balance: batch migrasi task lebih kecil (32 -> 16), lock runqueue dipegang lebih singkat
           patch("sched_nr_migrate 16", ["kernel/sched/core.c", "kernel/sched/fair.c"],
                 r"(sysctl_sched_nr_migrate\s*=\s*)\d+;",
                 r"\g<1>16;")
@@ -751,27 +705,18 @@ jobs:
               if not done:
                   print(f"::warning::{key} {label}: pola tidak ketemu (dilewati, tidak fatal)")
 
-          # N4. Limit fs/pipe (NGK default): pipe max 1M, soft limit 64 page
           patch("N4", "pipe-max-size 1M", ["fs/pipe.c"],
                 r"(unsigned int pipe_max_size = )\d+;", r"\g<1>1048576;")
           patch("N4", "pipe-user-pages-soft 64", ["fs/pipe.c"],
                 r"(unsigned long pipe_user_pages_soft = PIPE_DEF_BUFFERS \* )\d+;",
                 r"\g<1>64;")
-
-          # N9. BOE init tuning: offset burst 22 -> 24 (toleransi ~1 frame lebih panjang)
           patch("N9", "BOE burst penalty offset 24", ["kernel/sched/fair.c"],
                 r"(sched_burst_penalty_offset\s*=\s*)\d+;", r"\g<1>24;")
-
-          # M3. Min free kbytes +10 MB di atas formula default
           patch("M3", "min_free_kbytes +10MB", ["mm/page_alloc.c"],
                 r"(new_min_free_kbytes\s*=\s*int_sqrt\(lowmem_kbytes \* 16\);)",
                 r"\g<1>\n\tnew_min_free_kbytes += 10240;")
-
-          # M4. Watermark scale 30: kswapd bangun lebih awal, kurangi direct reclaim
           patch("M4", "watermark_scale_factor 30", ["mm/page_alloc.c"],
                 r"(int watermark_scale_factor = )\d+;", r"\g<1>30;")
-
-          # P5. HRTimers di clocksource monotonic: timer high-res lebih konsisten
           patch("P5", "hrtimer monotonic", ["kernel/time/hrtimer.c"],
                 r"(hrtimer_resolution\s*=\s*)high_resolution_clock.resolution;",
                 r"\g<1>clocksource_default_clock->resolution;")
@@ -782,12 +727,10 @@ jobs:
         if: ${{ inputs.oplus_assist }}
         run: |
           set -e
-          # Kalau source sudah punya symbol ini (mis. turunan kernel Oplus), tidak perlu menyalin apa pun
           if grep -rqE "^config OPLUS_SCHED_ASSIST$" --include='Kconfig*' drivers 2>/dev/null; then
             echo "OPLUS_SCHED_ASSIST sudah ada di source, tidak perlu disalin"
             exit 0
           fi
-          # Pin ke commit + checksum supaya isi file tidak berubah diam-diam
           SRC_SHA="b1225f3fa29a5143aeb48c166d47e5bfc5f084b1"
           SRC_SUM="2e0dc1a5fcf225b6ec74ac2febe2464b3411845863e4f7f3d2c760f67e8868b8"
           D="drivers/oplus_sched_assist"
@@ -823,11 +766,194 @@ jobs:
           curl -fLSs "$U/include/uapi/linux/ntsync.h" -o include/uapi/linux/ntsync.h
           echo "2fb92d6befb6a67cfba3ccab51bd65bc313994fe5c20c1223d3b79cb74129e45  drivers/misc/ntsync.c" | sha256sum -c -
           echo "006437ee52a3e04f921df77081eb5c21c44c71f598b10ac534c6ef9e78296262  include/uapi/linux/ntsync.h" | sha256sum -c -
-          # 5.10 belum punya lockdep_assert()
           sed -i '/#include <uapi\/linux\/ntsync.h>/a #ifndef lockdep_assert\n#define lockdep_assert(c) do { } while (0)\n#endif' drivers/misc/ntsync.c
           echo 'obj-$(CONFIG_NTSYNC) += ntsync.o' >> drivers/misc/Makefile
           sed -i '/^endmenu/i config NTSYNC\n\ttristate "NT synchronization primitive emulation"\n\tdefault y\n' drivers/misc/Kconfig
           echo "OK NTSYNC terpasang"
+
+      - name: Thermal spoof 15°C + disable thermal throttling
+        if: ${{ inputs.thermal_spoof }}
+        run: |
+          python3 - <<'PY'
+          import re, os
+
+          def patch_file(path, pattern, repl, label, count=0):
+              try:
+                  s = open(path).read()
+              except FileNotFoundError:
+                  print(f"::warning::{label}: {path} tidak ditemukan"); return False
+              n, k = re.subn(pattern, repl, s, count=count, flags=re.S)
+              if k == 0:
+                  print(f"::warning::{label}: pola tidak ketemu"); return False
+              open(path, "w").write(n)
+              print(f"OK {label} ({k}x)")
+              return True
+
+          # 1. thermal_core.c: inject spoof check di thermal_zone_get_temp()
+          p = "drivers/thermal/thermal_core.c"
+          try:
+              s = open(p).read()
+          except FileNotFoundError:
+              print(f"::warning::thermal_core.c tidak ada"); s = ""
+
+          if s:
+              marker = "static int thermal_zone_get_temp(struct thermal_zone_device *tz, int *temp)"
+              idx = s.find(marker)
+              if idx != -1:
+                  brace = s.find("{", idx)
+                  if brace != -1:
+                      inject = """
+  /* Thermal spoof: return fake temperature if enabled */
+  extern int thermal_spoof_enabled;
+  extern int thermal_spoof_temp;
+  if (thermal_spoof_enabled && thermal_spoof_temp >= 0) {
+      *temp = thermal_spoof_temp;
+      mutex_unlock(&tz->lock);
+      return 0;
+  }
+
+"""
+                      s = s[:brace+1] + inject + s[brace+1:]
+                      open(p, "w").write(s)
+                      print("OK thermal_zone_get_temp spoof inject")
+                  else:
+                      print("::warning::thermal_zone_get_temp: buka kurung tidak ketemu")
+              else:
+                  print("::warning::thermal_zone_get_temp: fungsi tidak ketemu")
+
+          # 2. Tambah variabel global + sysfs + module param di akhir thermal_core.c
+          if s:
+              export_marker = "EXPORT_SYMBOL_GPL(thermal_zone_get_temp);"
+              idx = s.rfind(export_marker)
+              if idx == -1:
+                  idx = len(s)
+
+              spoof_code = '''
+
+/* ===== Thermal Spoof (AboutYou-1945) ===== */
+static int thermal_spoof_enabled = 0;
+static int thermal_spoof_temp = 15000; /* millicelsius = 15°C */
+
+static ssize_t thermal_spoof_enabled_show(struct kobject *kobj,
+        struct kobj_attribute *attr, char *buf)
+{
+    return sprintf(buf, "%d\\n", thermal_spoof_enabled);
+}
+
+static ssize_t thermal_spoof_enabled_store(struct kobject *kobj,
+        struct kobj_attribute *attr, const char *buf, size_t count)
+{
+    int val;
+    if (kstrtoint(buf, 10, &val) == 0)
+        thermal_spoof_enabled = !!val;
+    return count;
+}
+static struct kobj_attribute thermal_spoof_enabled_attr =
+    __ATTR_RW(thermal_spoof_enabled);
+
+static ssize_t thermal_spoof_temp_show(struct kobject *kobj,
+        struct kobj_attribute *attr, char *buf)
+{
+    return sprintf(buf, "%d\\n", thermal_spoof_temp);
+}
+
+static ssize_t thermal_spoof_temp_store(struct kobject *kobj,
+        struct kobj_attribute *attr, const char *buf, size_t count)
+{
+    int val;
+    if (kstrtoint(buf, 10, &val) == 0 && val >= 0)
+        thermal_spoof_temp = val;
+    return count;
+}
+static struct kobj_attribute thermal_spoof_temp_attr =
+    __ATTR_RW(thermal_spoof_temp);
+
+static struct attribute *thermal_spoof_attrs[] = {
+    &thermal_spoof_enabled_attr.attr,
+    &thermal_spoof_temp_attr.attr,
+    NULL
+};
+static struct attribute_group thermal_spoof_group = {
+    .attrs = thermal_spoof_attrs,
+};
+
+static struct kobject *thermal_spoof_kobj;
+
+static int __init thermal_spoof_init(void)
+{
+    thermal_spoof_kobj = kobject_create_and_add("thermal_spoof", kernel_kobj);
+    if (!thermal_spoof_kobj)
+        return -ENOMEM;
+    if (sysfs_create_group(thermal_spoof_kobj, &thermal_spoof_group)) {
+        kobject_put(thermal_spoof_kobj);
+        return -EINVAL;
+    }
+    return 0;
+}
+late_initcall(thermal_spoof_init);
+
+module_param(thermal_spoof_enabled, int, 0644);
+MODULE_PARM_DESC(thermal_spoof_enabled, "Enable thermal temperature spoofing (0/1)");
+module_param(thermal_spoof_temp, int, 0644);
+MODULE_PARM_DESC(thermal_spoof_temp, "Spoofed temperature in millicelsius (default 15000 = 15°C)");
+
+'''
+              s = s[:idx] + spoof_code + "\\n" + s[idx:]
+              open(p, "w").write(s)
+              print("OK thermal_spoof sysfs + module_param")
+
+          # 3. thermal.h: deklarasi extern
+          hdr = "include/linux/thermal.h"
+          try:
+              s = open(hdr).read()
+          except FileNotFoundError:
+              print(f"::warning::{hdr} tidak ada"); s = ""
+
+          if s and "thermal_spoof_enabled" not in s:
+              marker = "struct thermal_zone_device {"
+              idx = s.find(marker)
+              if idx != -1:
+                  inject = """
+/* Thermal spoof support (AboutYou-1945) */
+extern int thermal_spoof_enabled;
+extern int thermal_spoof_temp;
+
+"""
+                  s = s[:idx] + inject + s[idx:]
+                  open(hdr, "w").write(s)
+                  print("OK thermal.h extern decl")
+              else:
+                  print("::warning::thermal.h: struct thermal_zone_device tidak ketemu")
+
+          # 4. Kconfig: tambah opsi THERMAL_SPOOF
+          for kconfig in ["init/Kconfig", "drivers/thermal/Kconfig"]:
+              try:
+                  s = open(kconfig).read()
+              except FileNotFoundError:
+                  continue
+              if "THERMAL_SPOOF" not in s:
+                  marker = "config THERMAL_HWMON"
+                  idx = s.find(marker)
+                  if idx != -1:
+                      inject = """config THERMAL_SPOOF
+    bool "Thermal temperature spoofing (fake temperature)"
+    depends on THERMAL
+    default n
+    help
+      Enable kernel parameter and sysfs interface to spoof thermal
+      zone temperatures. Useful for preventing thermal throttling
+      during gaming. Default spoof temp: 15°C (15000 millicelsius).
+      Control via: thermal.spoof_temp=15000 thermal_spoof_enabled=1
+      Or at runtime: /sys/kernel/thermal_spoof/
+
+"""
+                      s = s[:idx] + inject + s[idx:]
+                      open(kconfig, "w").write(s)
+                      print(f"OK {kconfig} THERMAL_SPOOF")
+                  else:
+                      print(f"::warning::{kconfig}: marker THERMAL_HWMON tidak ketemu")
+
+          PY
 
       - name: Info versi kernel
         run: |
@@ -845,6 +971,8 @@ jobs:
           grep -n "config ARM64_LSE_ATOMICS\|config ARM64_USE_LSE_ATOMICS" arch/arm64/Kconfig || true
           echo "--- PELT halflife ---"
           grep -rn "config PELT" init/Kconfig kernel/sched/Kconfig 2>/dev/null || echo "tidak ada opsi PELT halflife di source"
+          echo "--- Thermal spoof ---"
+          grep -n "THERMAL_SPOOF\|thermal_spoof" drivers/thermal/thermal_core.c include/linux/thermal.h init/Kconfig drivers/thermal/Kconfig 2>/dev/null || true
 
       - name: Build kernel
         env:
@@ -888,7 +1016,6 @@ jobs:
           fi
 
           # ZRAM + lz4 built-in (=y) supaya tidak butuh module
-          # (opsi ZRAM_DEF_COMP_* hanya ada di kernel 5.11+; di 5.10 default diatur lewat patch zram_drv.c di step sebelumnya)
           scripts/config --file out/.config \
             -e ZRAM -e CRYPTO_LZ4 -e CRYPTO_LZ4HC -e LZ4_COMPRESS -e LZ4_DECOMPRESS
           if grep -q "config ZRAM_DEF_COMP_LZ4$" drivers/block/zram/Kconfig; then
@@ -1038,6 +1165,20 @@ jobs:
             fi
           fi
 
+          # Thermal spoof config
+          if [ "${{ inputs.thermal_spoof }}" = "true" ]; then
+            scripts/config --file out/.config -e THERMAL_SPOOF 2>/dev/null || true
+            # Disable thermal throttling governors
+            scripts/config --file out/.config \
+              -d THERMAL_GOV_STEP_WISE -d THERMAL_GOV_FAIR_SHARE \
+              -d THERMAL_GOV_USER_SPACE -d THERMAL_GOV_POWER_ALLOCATOR \
+              -d THERMAL_GOV_BANG_BANG 2>/dev/null || true
+            # Keep thermal core + OF + writable trips
+            scripts/config --file out/.config \
+              -e THERMAL -e THERMAL_OF -e THERMAL_WRITABLE_TRIPS 2>/dev/null || true
+            echo "Thermal spoof config applied"
+          fi
+
           # Nama kernel
           scripts/config --file out/.config --set-str LOCALVERSION "-${KERNEL_LOCALVERSION}"
           scripts/config --file out/.config -d LOCALVERSION_AUTO
@@ -1061,6 +1202,14 @@ jobs:
               echo "OK OPLUS_SCHED_ASSIST aktif di .config"
             else
               echo "::warning::OPLUS_SCHED_ASSIST: tidak aktif di .config"
+            fi
+          fi
+
+          if [ "${{ inputs.thermal_spoof }}" = "true" ]; then
+            if grep -q "^CONFIG_THERMAL_SPOOF=y" out/.config; then
+              echo "OK THERMAL_SPOOF aktif di .config"
+            else
+              echo "::warning::THERMAL_SPOOF: tidak aktif di .config"
             fi
           fi
 
@@ -1120,7 +1269,7 @@ jobs:
           strings out/arch/arm64/boot/Image | grep -m1 "Linux version" || true
           echo "--- zram default compressor di source (harus '${{ inputs.zram_algo }}') ---"
           grep -n "default_compressor\|zcomp_available_algorithm(\"lz4\")" drivers/block/zram/zram_drv.c || true
-          grep -E '^CONFIG_(HZ|PREEMPT|INIT_ON|ZSMALLOC|MITIGATE_SPECTRE|SCHED_DEBUG|SCHEDSTATS|SCHED_BORE|UCLAMP|CC_OPTIMIZE|LOCALVERSION|LTO_CLANG|CFI_CLANG|MODVERSIONS|KSU|KPROBES|WQ_POWER_EFFICIENT|RCU_BOOST|RCU_EXPERT|ZRAM|CRYPTO_LZ4|TCP_CONG_BBR|DEFAULT_TCP_CONG|DEFAULT_BBR|DEFAULT_NET_SCH|DEFAULT_FQ|NET_SCH_FQ|CONSOLE_LOGLEVEL_DEFAULT|CPU_FREQ_GOV_KAELLTZYY|CPU_FREQ_DEFAULT_GOV|RODATA_FULL|ARM64_LSE_ATOMICS|ARM64_USE_LSE_ATOMICS|CPU_IDLE_GOV|PELT|SLUB_CPU_PARTIAL|RCU_NOCB_CPU|LRU_GEN|OPLUS_SCHED_ASSIST|CRYPTO_AES_ARM64|CRYPTO_SHA2_ARM64|CRYPTO_CHACHA20_NEON|SCHED_AUTOGROUP|ZRAM_WRITEBACK)' out/.config || true
+          grep -E '^CONFIG_(HZ|PREEMPT|INIT_ON|ZSMALLOC|MITIGATE_SPECTRE|SCHED_DEBUG|SCHEDSTATS|SCHED_BORE|UCLAMP|CC_OPTIMIZE|LOCALVERSION|LTO_CLANG|CFI_CLANG|MODVERSIONS|KSU|KPROBES|WQ_POWER_EFFICIENT|RCU_BOOST|RCU_EXPERT|ZRAM|CRYPTO_LZ4|TCP_CONG_BBR|DEFAULT_TCP_CONG|DEFAULT_BBR|DEFAULT_NET_SCH|DEFAULT_FQ|NET_SCH_FQ|CONSOLE_LOGLEVEL_DEFAULT|CPU_FREQ_GOV_KAELLTZYY|CPU_FREQ_DEFAULT_GOV|RODATA_FULL|ARM64_LSE_ATOMICS|ARM64_USE_LSE_ATOMICS|CPU_IDLE_GOV|PELT|SLUB_CPU_PARTIAL|RCU_NOCB_CPU|LRU_GEN|OPLUS_SCHED_ASSIST|CRYPTO_AES_ARM64|CRYPTO_SHA2_ARM64|CRYPTO_CHACHA20_NEON|SCHED_AUTOGROUP|ZRAM_WRITEBACK|THERMAL_SPOOF|THERMAL_GOV)' out/.config || true
           cp out/.config aboutyou.config
 
       - name: Package AnyKernel3
@@ -1130,8 +1279,6 @@ jobs:
           cp out/arch/arm64/boot/Image ak3/Image
           DATE=$(date +%Y%m%d-%H%M)
           echo "ZIP_NAME=${KERNEL_NAME}-${DATE}" >> "$GITHUB_ENV"
-          # anykernel.sh sama seperti workflow lama yang berhasil boot:
-          # tanpa cek device, hanya ganti kernel (split_boot + flash_boot, ramdisk tidak dibongkar)
           cat > ak3/anykernel.sh <<'AKEOF'
           ### AnyKernel3 - AboutYou-1945 GKI 5.10 (tanpa cek device, kernel saja)
           properties() { '
