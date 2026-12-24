@@ -820,8 +820,8 @@ jobs:
 
               spoof_code = (
                   "\n\n/* ===== Thermal Spoof (AboutYou-1945) ===== */\n"
-                  "static int thermal_spoof_enabled = 0;\n"
-                  "static int thermal_spoof_temp = 15000; /* millicelsius = 15\xb0C */\n"
+                  "int thermal_spoof_enabled = 0;\n"
+                  "int thermal_spoof_temp = 15000; /* millicelsius = 15\xb0C */\n"
                   "\n"
                   "static ssize_t thermal_spoof_enabled_show(struct kobject *kobj,\n"
                   "        struct kobj_attribute *attr, char *buf)\n"
