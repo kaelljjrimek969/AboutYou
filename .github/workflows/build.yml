@@ -788,11 +788,25 @@ jobs:
               print("::warning::thermal_core.c tidak ada"); s = ""
 
           if s:
-              marker = "static int thermal_zone_get_temp(struct thermal_zone_device *tz, int *temp)"
-              idx = s.find(marker)
-              if idx != -1:
-                  brace = s.find("{", idx)
+              pat = r'int\s+thermal_zone_get_temp\s*\(\s*struct\s+thermal_zone_device\s*\*\s*tz\s*,\s*int\s*\*\s*temp\s*\)'
+              m = re.search(pat, s)
+              if m:
+                  start = m.end()
+                  brace = s.find("{", start)
                   if brace != -1:
+                      # cari kurung penutup fungsi dengan brace counting
+                      depth = 0
+                      i = brace
+                      while i < len(s):
+                          if s[i] == "{":
+                              depth += 1
+                          elif s[i] == "}":
+                              depth -= 1
+                              if depth == 0:
+                                  break
+                          i += 1
+                      body = s[brace:i]
+                      ml = body.find("mutex_lock(&tz->lock);")
                       inject = (
                           "\n  /* Thermal spoof: return fake temperature if enabled */\n"
                           "  extern int thermal_spoof_enabled;\n"
@@ -803,7 +817,13 @@ jobs:
                           "      return 0;\n"
                           "  }\n"
                       )
-                      s = s[:brace+1] + inject + s[brace+1:]
+                      if ml != -1:
+                          inj_point = brace + ml + len("mutex_lock(&tz->lock);")
+                          s = s[:inj_point] + inject + s[inj_point:]
+                      else:
+                          # fallback: inject tepat setelah buka kurung fungsi
+                          s = s[:brace+1] + inject + s[brace+1:]
+                          print("::warning::thermal_zone_get_temp: mutex_lock tidak ketemu, inject di awal body")
                       open(p, "w").write(s)
                       print("OK thermal_zone_get_temp spoof inject")
                   else:
@@ -913,8 +933,8 @@ jobs:
               else:
                   print("::warning::thermal.h: struct thermal_zone_device tidak ketemu")
 
-          # 4. Kconfig: tambah opsi THERMAL_SPOOF
-          for kconfig in ["init/Kconfig", "drivers/thermal/Kconfig"]:
+          # 4. Kconfig: tambah opsi THERMAL_SPOOF (init/Kconfig 5.10 tidak punya config THERMAL_HWMON)
+          for kconfig in ["drivers/thermal/Kconfig"]:
               try:
                   s = open(kconfig).read()
               except FileNotFoundError:
