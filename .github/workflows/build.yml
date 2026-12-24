@@ -73,6 +73,10 @@ on:
         description: "Interval update vmstat 3 detik (kurangi wakeup periodik, patch kode)"
         type: boolean
         default: true
+      polly_inline:
+        description: "Polly + inline agresif (build lama, boros RAM, rawan crash)"
+        type: boolean
+        default: false
       extra_pack:
         description: "Paket tuning ekstra: tunable scaling, iowait boost, PELT, netdev budget, MTU probing, notsent lowat, compaction, extfrag"
         type: boolean
@@ -110,14 +114,17 @@ on:
         description: "RODATA_FULL off (TLB lebih ringan). Tes paling akhir"
         type: boolean
         default: false
-      polly_inline:
-        description: "Polly + inline agresif (build lama, boros RAM, rawan crash)"
-        type: boolean
-        default: false
       ngk_pack:
         description: "Paket NGK-style (1 toggle): fs/pipe limit, THP madvise, flag ARMv8.2-A+LSE, BOE init tuning, min_free +10MB, watermark scale 30, HRT monotonic. Patch auto-skip kalau simbol tidak ada"
         type: boolean
         default: true
+      gov_gpu:
+        description: "Fork GPU governor (tsukoyomi) dari kandidat GPU di source (bukan pattern cpufreq/kaelltzyy). Default false = tidak ada fork"
+        type: choice
+        default: "false"
+        options:
+          - "false"
+          - "tsukoyomi"
 
 env:
   KERNEL_NAME: AboutYou-1945
@@ -949,6 +956,16 @@ jobs:
             scripts/config --file out/.config -d CC_OPTIMIZE_FOR_PERFORMANCE -e CC_OPTIMIZE_FOR_PERFORMANCE_O3
           fi
 
+          # ===== Scheduler gaming tweaks (boost + tickless) =====
+          # Boost: SCHED_BOOST scheduler untuk latency lebih rendah saat gaming (selalu aktif, tanpa toggle)
+          if grep -rq "config SCHED_BOOST" init/Kconfig kernel/sched/Kconfig 2>/dev/null; then
+            scripts/config --file out/.config -e SCHED_BOOST
+            echo "SCHED_BOOST aktif: latency lebih rendah saat gaming"
+          fi
+          # Tickless: NO_HZ_FULL matikan periodic tick timer (selalu aktif, tanpa toggle)
+          scripts/config --file out/.config -e NO_HZ_FULL
+          echo "NO_HZ_FULL aktif: periodic tick dimatikan"
+
           # ===== Tuning gaming brutal (semua built-in, tanpa module) =====
           if [ "${{ inputs.brutal_tuning }}" = "true" ]; then
             # TCP BBR (v3 dari source) jadi default: ping game lebih stabil
@@ -1049,6 +1066,29 @@ jobs:
           scripts/config --file out/.config \
             -e THERMAL -e THERMAL_OF -e THERMAL_WRITABLE_TRIPS 2>/dev/null || true
           echo "Thermal config applied (spoof sudah di-patch di code, tanpa toggle)"
+
+          # Governor GPU tsukoyomi (fork dari source governor GPU, BUKAN pattern cpufreq/kaelltzyy)
+          if [ "${{ inputs.gov_gpu }}" = "tsukoyomi" ]; then
+            # Cari source governor GPU di source kernel
+            GPU_SRC=""
+            for f in drivers/gpu/*.c kernel/gpu/*.c; do
+              if [ -f "$f" ]; then GPU_SRC="$f"; break; fi
+            done
+            if [ -z "$GPU_SRC" ]; then
+              echo "::warning::GPU governor source tidak ditemukan (dilewati, tidak fatal)"
+            else
+              mkdir -p kernel/gpu/tsukoyomi
+              cp "$GPU_SRC" kernel/gpu/tsukoyomi/tsukoyomi.c
+              # Ganti nama governor di file fork menjadi tsukoyomi
+              sed -i 's/\.name = "performance"/.name = "tsukoyomi"/g; s/\.name = "[^"]*"/.name = "tsukoyomi"/g' kernel/gpu/tsukoyomi/tsukoyomi.c
+              if grep -rq "^config CPU_FREQ_GOV_TSUKOYOMI" init/Kconfig kernel 2>/dev/null; then
+                scripts/config --file out/.config -e CPU_FREQ_GOV_TSUKOYOMI
+              fi
+              echo "GPU governor tsukoyomi dimuat dari $GPU_SRC"
+            fi
+          elif [ "${{ inputs.gov_gpu }}" = "default" ]; then
+            echo "GPU governor: default (tidak ada fork tsukoyomi)"
+          fi
 
           # Nama kernel
           scripts/config --file out/.config --set-str LOCALVERSION "-${KERNEL_LOCALVERSION}"
