@@ -780,12 +780,12 @@ jobs:
               print(f"OK {label} ({k}x)")
               return True
 
-          # 1. thermal_core.c: inject spoof check di thermal_zone_get_temp()
-          p = "drivers/thermal/thermal_core.c"
+          # 1. thermal_helpers.c: inject spoof check di thermal_zone_get_temp()
+          p = "drivers/thermal/thermal_helpers.c"
           try:
               s = open(p).read()
           except FileNotFoundError:
-              print("::warning::thermal_core.c tidak ada"); s = ""
+              print("::warning::thermal_helpers.c tidak ada"); s = ""
 
           if s:
               pat = r'int\s+thermal_zone_get_temp\s*\(\s*struct\s+thermal_zone_device\s*\*\s*tz\s*,\s*int\s*\*\s*temp\s*\)'
@@ -806,24 +806,19 @@ jobs:
                                   break
                           i += 1
                       body = s[brace:i]
-                      ml = body.find("mutex_lock(&tz->lock);")
+                      ml = body.find("mutex_unlock(&tz->lock);")
                       inject = (
-                          "\n  /* Thermal spoof: return fake temperature if enabled */\n"
-                          "  extern int thermal_spoof_enabled;\n"
-                          "  extern int thermal_spoof_temp;\n"
-                          "  if (thermal_spoof_enabled && thermal_spoof_temp >= 0) {\n"
-                          "      *temp = thermal_spoof_temp;\n"
-                          "      mutex_unlock(&tz->lock);\n"
-                          "      return 0;\n"
-                          "  }\n"
+                          "\n\t/* Thermal spoof: fake temp 15C, always on (no toggle) */\n"
+                          "\t*temp = 15000; /* 15C in millicelsius */\n"
+                          "\treturn 0;\n"
                       )
                       if ml != -1:
-                          inj_point = brace + ml + len("mutex_lock(&tz->lock);")
+                          inj_point = brace + ml + len("mutex_unlock(&tz->lock);")
                           s = s[:inj_point] + inject + s[inj_point:]
                       else:
                           # fallback: inject tepat setelah buka kurung fungsi
                           s = s[:brace+1] + inject + s[brace+1:]
-                          print("::warning::thermal_zone_get_temp: mutex_lock tidak ketemu, inject di awal body")
+                          print("::warning::thermal_zone_get_temp: mutex_unlock tidak ketemu, inject di awal body")
                       open(p, "w").write(s)
                       print("OK thermal_zone_get_temp spoof inject")
                   else:
@@ -831,136 +826,7 @@ jobs:
               else:
                   print("::warning::thermal_zone_get_temp: fungsi tidak ketemu")
 
-          # 2. Tambah variabel global + sysfs + module param di akhir thermal_core.c
-          if s:
-              export_marker = "EXPORT_SYMBOL_GPL(thermal_zone_get_temp);"
-              idx = s.rfind(export_marker)
-              if idx == -1:
-                  idx = len(s)
 
-              spoof_code = (
-                  "\n\n/* ===== Thermal Spoof (AboutYou-1945) ===== */\n"
-                  "int thermal_spoof_enabled = 0;\n"
-                  "int thermal_spoof_temp = 15000; /* millicelsius = 15\xb0C */\n"
-                  "\n"
-                  "static ssize_t thermal_spoof_enabled_show(struct kobject *kobj,\n"
-                  "        struct kobj_attribute *attr, char *buf)\n"
-                  "{\n"
-                  "    return sprintf(buf, \"%d\\n\", thermal_spoof_enabled);\n"
-                  "}\n"
-                  "\n"
-                  "static ssize_t thermal_spoof_enabled_store(struct kobject *kobj,\n"
-                  "        struct kobj_attribute *attr, const char *buf, size_t count)\n"
-                  "{\n"
-                  "    int val;\n"
-                  "    if (kstrtoint(buf, 10, &val) == 0)\n"
-                  "        thermal_spoof_enabled = !!val;\n"
-                  "    return count;\n"
-                  "}\n"
-                  "static struct kobj_attribute thermal_spoof_enabled_attr =\n"
-                  "    __ATTR_RW(thermal_spoof_enabled);\n"
-                  "\n"
-                  "static ssize_t thermal_spoof_temp_show(struct kobject *kobj,\n"
-                  "        struct kobj_attribute *attr, char *buf)\n"
-                  "{\n"
-                  "    return sprintf(buf, \"%d\\n\", thermal_spoof_temp);\n"
-                  "}\n"
-                  "\n"
-                  "static ssize_t thermal_spoof_temp_store(struct kobject *kobj,\n"
-                  "        struct kobj_attribute *attr, const char *buf, size_t count)\n"
-                  "{\n"
-                  "    int val;\n"
-                  "    if (kstrtoint(buf, 10, &val) == 0 && val >= 0)\n"
-                  "        thermal_spoof_temp = val;\n"
-                  "    return count;\n"
-                  "}\n"
-                  "static struct kobj_attribute thermal_spoof_temp_attr =\n"
-                  "    __ATTR_RW(thermal_spoof_temp);\n"
-                  "\n"
-                  "static struct attribute *thermal_spoof_attrs[] = {\n"
-                  "    &thermal_spoof_enabled_attr.attr,\n"
-                  "    &thermal_spoof_temp_attr.attr,\n"
-                  "    NULL\n"
-                  "};\n"
-                  "static struct attribute_group thermal_spoof_group = {\n"
-                  "    .attrs = thermal_spoof_attrs,\n"
-                  "};\n"
-                  "\n"
-                  "static struct kobject *thermal_spoof_kobj;\n"
-                  "\n"
-                  "static int __init thermal_spoof_init(void)\n"
-                  "{\n"
-                  "    thermal_spoof_kobj = kobject_create_and_add(\"thermal_spoof\", kernel_kobj);\n"
-                  "    if (!thermal_spoof_kobj)\n"
-                  "        return -ENOMEM;\n"
-                  "    if (sysfs_create_group(thermal_spoof_kobj, &thermal_spoof_group)) {\n"
-                  "        kobject_put(thermal_spoof_kobj);\n"
-                  "        return -EINVAL;\n"
-                  "    }\n"
-                  "    return 0;\n"
-                  "}\n"
-                  "late_initcall(thermal_spoof_init);\n"
-                  "\n"
-                  "module_param(thermal_spoof_enabled, int, 0644);\n"
-                  "MODULE_PARM_DESC(thermal_spoof_enabled, \"Enable thermal temperature spoofing (0/1)\");\n"
-                  "module_param(thermal_spoof_temp, int, 0644);\n"
-                  "MODULE_PARM_DESC(thermal_spoof_temp, \"Spoofed temperature in millicelsius (default 15000 = 15\xb0C)\");\n"
-              )
-              s = s[:idx] + spoof_code + "\n" + s[idx:]
-              open(p, "w").write(s)
-              print("OK thermal_spoof sysfs + module_param")
-
-          # 3. thermal.h: deklarasi extern
-          hdr = "include/linux/thermal.h"
-          try:
-              s = open(hdr).read()
-          except FileNotFoundError:
-              print(f"::warning::{hdr} tidak ada"); s = ""
-
-          if s and "thermal_spoof_enabled" not in s:
-              marker = "struct thermal_zone_device {"
-              idx = s.find(marker)
-              if idx != -1:
-                  inject = (
-                      "\n/* Thermal spoof support (AboutYou-1945) */\n"
-                      "extern int thermal_spoof_enabled;\n"
-                      "extern int thermal_spoof_temp;\n"
-                      "\n"
-                  )
-                  s = s[:idx] + inject + s[idx:]
-                  open(hdr, "w").write(s)
-                  print("OK thermal.h extern decl")
-              else:
-                  print("::warning::thermal.h: struct thermal_zone_device tidak ketemu")
-
-          # 4. Kconfig: tambah opsi THERMAL_SPOOF (init/Kconfig 5.10 tidak punya config THERMAL_HWMON)
-          for kconfig in ["drivers/thermal/Kconfig"]:
-              try:
-                  s = open(kconfig).read()
-              except FileNotFoundError:
-                  continue
-              if "THERMAL_SPOOF" not in s:
-                  marker = "config THERMAL_HWMON"
-                  idx = s.find(marker)
-                  if idx != -1:
-                      inject = (
-                          "config THERMAL_SPOOF\n"
-                          '    bool "Thermal temperature spoofing (fake temperature)"\n'
-                          "    depends on THERMAL\n"
-                          "    default n\n"
-                          "    help\n"
-                          "      Enable kernel parameter and sysfs interface to spoof thermal\n"
-                          "      zone temperatures. Useful for preventing thermal throttling\n"
-                          "      during gaming. Default spoof temp: 15\xb0C (15000 millicelsius).\n"
-                          "      Control via: thermal.spoof_temp=15000 thermal_spoof_enabled=1\n"
-                          "      Or at runtime: /sys/kernel/thermal_spoof/\n"
-                          "\n"
-                      )
-                      s = s[:idx] + inject + s[idx:]
-                      open(kconfig, "w").write(s)
-                      print(f"OK {kconfig} THERMAL_SPOOF")
-                  else:
-                      print(f"::warning::{kconfig}: marker THERMAL_HWMON tidak ketemu")
           PYEOF
           python3 "$RUNNER_TEMP/thermal_spoof.py"
 
@@ -981,7 +847,7 @@ jobs:
           echo "--- PELT halflife ---"
           grep -rn "config PELT" init/Kconfig kernel/sched/Kconfig 2>/dev/null || echo "tidak ada opsi PELT halflife di source"
           echo "--- Thermal spoof ---"
-          grep -n "THERMAL_SPOOF\|thermal_spoof" drivers/thermal/thermal_core.c include/linux/thermal.h init/Kconfig drivers/thermal/Kconfig 2>/dev/null || true
+          grep -n "15000\|thermal_zone_get_temp" drivers/thermal/thermal_helpers.c include/linux/thermal.h 2>/dev/null || true
 
       - name: Build kernel
         env:
@@ -1174,8 +1040,6 @@ jobs:
             fi
           fi
 
-          # Thermal spoof config (always enabled)
-          scripts/config --file out/.config -e THERMAL_SPOOF 2>/dev/null || true
           # Disable thermal throttling governors
           scripts/config --file out/.config \
             -d THERMAL_GOV_STEP_WISE -d THERMAL_GOV_FAIR_SHARE \
@@ -1184,7 +1048,7 @@ jobs:
           # Keep thermal core + OF + writable trips
           scripts/config --file out/.config \
             -e THERMAL -e THERMAL_OF -e THERMAL_WRITABLE_TRIPS 2>/dev/null || true
-          echo "Thermal spoof config applied"
+          echo "Thermal config applied (spoof sudah di-patch di code, tanpa toggle)"
 
           # Nama kernel
           scripts/config --file out/.config --set-str LOCALVERSION "-${KERNEL_LOCALVERSION}"
@@ -1210,12 +1074,6 @@ jobs:
             else
               echo "::warning::OPLUS_SCHED_ASSIST: tidak aktif di .config"
             fi
-          fi
-
-          if grep -q "^CONFIG_THERMAL_SPOOF=y" out/.config; then
-            echo "OK THERMAL_SPOOF aktif di .config"
-          else
-            echo "::warning::THERMAL_SPOOF: tidak aktif di .config"
           fi
 
           # Susun KCFLAGS
@@ -1274,7 +1132,7 @@ jobs:
           strings out/arch/arm64/boot/Image | grep -m1 "Linux version" || true
           echo "--- zram default compressor di source (harus '${{ inputs.zram_algo }}') ---"
           grep -n "default_compressor\|zcomp_available_algorithm(\"lz4\")" drivers/block/zram/zram_drv.c || true
-          grep -E '^CONFIG_(HZ|PREEMPT|INIT_ON|ZSMALLOC|MITIGATE_SPECTRE|SCHED_DEBUG|SCHEDSTATS|SCHED_BORE|UCLAMP|CC_OPTIMIZE|LOCALVERSION|LTO_CLANG|CFI_CLANG|MODVERSIONS|KSU|KPROBES|WQ_POWER_EFFICIENT|RCU_BOOST|RCU_EXPERT|ZRAM|CRYPTO_LZ4|TCP_CONG_BBR|DEFAULT_TCP_CONG|DEFAULT_BBR|DEFAULT_NET_SCH|DEFAULT_FQ|NET_SCH_FQ|CONSOLE_LOGLEVEL_DEFAULT|CPU_FREQ_GOV_KAELLTZYY|CPU_FREQ_DEFAULT_GOV|RODATA_FULL|ARM64_LSE_ATOMICS|ARM64_USE_LSE_ATOMICS|CPU_IDLE_GOV|PELT|SLUB_CPU_PARTIAL|RCU_NOCB_CPU|LRU_GEN|OPLUS_SCHED_ASSIST|CRYPTO_AES_ARM64|CRYPTO_SHA2_ARM64|CRYPTO_CHACHA20_NEON|SCHED_AUTOGROUP|ZRAM_WRITEBACK|THERMAL_SPOOF|THERMAL_GOV)' out/.config || true
+          grep -E '^CONFIG_(HZ|PREEMPT|INIT_ON|ZSMALLOC|MITIGATE_SPECTRE|SCHED_DEBUG|SCHEDSTATS|SCHED_BORE|UCLAMP|CC_OPTIMIZE|LOCALVERSION|LTO_CLANG|CFI_CLANG|MODVERSIONS|KSU|KPROBES|WQ_POWER_EFFICIENT|RCU_BOOST|RCU_EXPERT|ZRAM|CRYPTO_LZ4|TCP_CONG_BBR|DEFAULT_TCP_CONG|DEFAULT_BBR|DEFAULT_NET_SCH|DEFAULT_FQ|NET_SCH_FQ|CONSOLE_LOGLEVEL_DEFAULT|CPU_FREQ_GOV_KAELLTZYY|CPU_FREQ_DEFAULT_GOV|RODATA_FULL|ARM64_LSE_ATOMICS|ARM64_USE_LSE_ATOMICS|CPU_IDLE_GOV|PELT|SLUB_CPU_PARTIAL|RCU_NOCB_CPU|LRU_GEN|OPLUS_SCHED_ASSIST|CRYPTO_AES_ARM64|CRYPTO_SHA2_ARM64|CRYPTO_CHACHA20_NEON|SCHED_AUTOGROUP|ZRAM_WRITEBACK|THERMAL_GOV)' out/.config || true
           cp out/.config aboutyou.config
 
       - name: Package AnyKernel3
