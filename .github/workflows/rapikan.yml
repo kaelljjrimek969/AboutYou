@@ -1,0 +1,49 @@
+name: Rapikan Toggle
+on: workflow_dispatch
+
+jobs:
+  rapikan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GH_PAT }}
+
+      - name: Gabungkan toggle
+        run: |
+          cat > /tmp/r.py <<'PY'
+          import re, glob, shutil
+          OLD = "brutal_tuning sugov_tune tcp_fastopen lse_atomics vmstat_interval polly_inline extra_pack pack2 pack3 rcu_nocb rodata_off ngk_pack".split()
+          NEW = ('      gaming_pack:\n'
+                 '        description: "Semua tuning gaming. Matikan kalau bootloop"\n'
+                 '        type: boolean\n'
+                 '        default: true\n')
+          files = [f for f in glob.glob(".github/workflows/*.y*ml")
+                   if re.search(r"^name: Build AboutYou-1945", open(f).read(), re.M)]
+          assert len(files) == 1, f"file build ketemu {len(files)}"
+          p = files[0]
+          s = open(p).read().replace("\r\n", "\n")
+          for n in OLD:
+              s, k = re.subn(rf"^      {n}:\n(?:        .*\n)+", "", s, flags=re.M)
+              assert k == 1, f"input {n} ketemu {k}x"
+          s, k = re.subn(r"^      cpu_flags:\n", lambda m: NEW + m.group(0), s, flags=re.M)
+          assert k == 1, "cpu_flags tidak ketemu"
+          s = re.sub(rf"inputs\.({'|'.join(OLD)})\b", "inputs.gaming_pack", s)
+          s = s.replace("kalau brutal_tuning nyala", "kalau gaming_pack nyala")
+          open(p, "w").write(s)
+          shutil.copy(p, "/tmp/hasil.yml")
+          print("OK", p)
+          PY
+          python3 /tmp/r.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hasil
+          path: /tmp/hasil.yml
+
+      - name: Simpan ke repo
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git commit -am "gabung toggle jadi gaming_pack"
+          git push
