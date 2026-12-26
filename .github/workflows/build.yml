@@ -41,22 +41,18 @@ on:
         description: "Jadikan governor kaelltzyy sebagai default"
         type: boolean
         default: false
-      brutal_tuning:
-        description: "Tuning gaming brutal (sched latency, BBR, dll). Matikan kalau bootloop untuk bisect"
-        type: boolean
-        default: true
       eas_off:
-        description: "Matikan EAS (hanya berlaku kalau brutal_tuning nyala). Default mati = EAS tetap nyala"
+        description: "Matikan EAS (hanya berlaku kalau gaming_pack nyala). Default mati = EAS tetap nyala"
         type: boolean
         default: false
-      sugov_tune:
-        description: "Schedutil rate limit: naik cepat, turun pelan (patch kode, risiko rendah)"
+      gaming_pack:
+        description: "Semua tuning gaming. Matikan kalau bootloop"
         type: boolean
         default: true
-      tcp_fastopen:
-        description: "TCP Fast Open default client+server (patch kode, risiko rendah)"
+      thermal_spoof:
+        description: "BAHAYA: suhu dipalsukan 15C"
         type: boolean
-        default: true
+        default: false
       cpu_flags:
         description: "Flag compiler CPU (mtune aman lintas ARMv8, mcpu khusus A76)"
         type: choice
@@ -65,30 +61,6 @@ on:
           - none
           - mtune
           - mcpu
-      lse_atomics:
-        description: "Pastikan LSE atomics aktif (A76/A55 punya LSE, dipatch runtime, risiko rendah)"
-        type: boolean
-        default: true
-      vmstat_interval:
-        description: "Interval update vmstat 3 detik (kurangi wakeup periodik, patch kode)"
-        type: boolean
-        default: true
-      polly_inline:
-        description: "Polly + inline agresif (build lama, boros RAM, rawan crash)"
-        type: boolean
-        default: false
-      extra_pack:
-        description: "Paket tuning ekstra: tunable scaling, iowait boost, PELT, netdev budget, MTU probing, notsent lowat, compaction, extfrag"
-        type: boolean
-        default: true
-      pack2:
-        description: "Paket tuning 2 (patch kode, risiko rendah): RCU batch, backlog jaringan, TCP metrics. Tanpa debug-off"
-        type: boolean
-        default: true
-      pack3:
-        description: "Paket smooth (patch kode, risiko rendah): nr_migrate 16, SLUB cpu partial"
-        type: boolean
-        default: true
       zram_algo:
         description: "Algoritma ZRAM default. lz4+zstd = MULTI-COMP (backport openEuler): lz4 utama, halaman idle direkompres zstd lewat sysfs recompress (butuh modul pemicu). ROM bisa menimpa algoritma lewat sysfs"
         type: choice
@@ -102,22 +74,10 @@ on:
         description: "Oplus Sched Assist (driver procfs mandiri dari repo crown-main). Hanya berguna di ROM ColorOS/Oplus. Tes terpisah"
         type: boolean
         default: false
-      rcu_nocb:
-        description: "RCU callback offload ke core lain (jitter lebih rendah, risiko sedang). Tes terpisah"
-        type: boolean
-        default: false
       cpuidle_teo:
         description: "cpuidle governor TEO (wakeup lebih responsif, baterai sedikit boros). Tes terpisah"
         type: boolean
         default: false
-      rodata_off:
-        description: "RODATA_FULL off (TLB lebih ringan). Tes paling akhir"
-        type: boolean
-        default: false
-      ngk_pack:
-        description: "Paket NGK-style (1 toggle): fs/pipe limit, THP madvise, flag ARMv8.2-A+LSE, BOE init tuning, min_free +10MB, watermark scale 30, HRT monotonic. Patch auto-skip kalau simbol tidak ada"
-        type: boolean
-        default: true
       gov_gpu:
         description: "Fork GPU governor (tsukoyomi) dari kandidat GPU di source (bukan pattern cpufreq/kaelltzyy). Default false = tidak ada fork"
         type: choice
@@ -447,7 +407,7 @@ jobs:
           grep -n "default_compressor\|zcomp_available_algorithm(\"lz4\")" drivers/block/zram/zram_drv.c || true
 
       - name: Tuning gaming brutal (source scheduler)
-        if: ${{ inputs.brutal_tuning }}
+        if: ${{ inputs.gaming_pack }}
         env:
           EAS_OFF: ${{ inputs.eas_off }}
         run: |
@@ -487,7 +447,7 @@ jobs:
           git diff -U0 kernel/sched/ | grep -E '^[+-][^+-]' | head -n 60 || true
 
       - name: Schedutil rate limit (naik cepat, turun pelan)
-        if: ${{ inputs.sugov_tune }}
+        if: ${{ inputs.gaming_pack }}
         run: |
           python3 - <<'PY'
           import re
@@ -515,7 +475,7 @@ jobs:
           git diff -U0 kernel/sched/cpufreq_schedutil.c | grep -E '^[+-][^+-]' | head -n 20 || true
 
       - name: TCP Fast Open default (client + server)
-        if: ${{ inputs.tcp_fastopen }}
+        if: ${{ inputs.gaming_pack }}
         run: |
           python3 - <<'PY'
           import re
@@ -536,7 +496,7 @@ jobs:
           PY
 
       - name: Interval vmstat 3 detik
-        if: ${{ inputs.vmstat_interval }}
+        if: ${{ inputs.gaming_pack }}
         run: |
           python3 - <<'PY'
           import re
@@ -555,7 +515,7 @@ jobs:
           git diff -U0 mm/vmstat.c | grep -E '^[+-][^+-]' | head -n 10 || true
 
       - name: Paket tuning ekstra (scaling, iowait, net, compaction)
-        if: ${{ inputs.extra_pack }}
+        if: ${{ inputs.gaming_pack }}
         run: |
           python3 - <<'PY'
           import re
@@ -601,7 +561,7 @@ jobs:
           git diff -U0 kernel/sched/fair.c kernel/sched/cpufreq_schedutil.c net/core/dev.c net/ipv4 mm/compaction.c | grep -E '^[+-][^+-]' | head -n 60 || true
 
       - name: Paket tuning 2 (patch kode, tanpa debug-off)
-        if: ${{ inputs.pack2 }}
+        if: ${{ inputs.gaming_pack }}
         run: |
           python3 - <<'PY'
           import re
@@ -636,7 +596,7 @@ jobs:
           git diff -U0 kernel/rcu net | grep -E '^[+-][^+-]' | head -n 60 || true
 
       - name: Paket smooth (nr_migrate)
-        if: ${{ inputs.pack3 }}
+        if: ${{ inputs.gaming_pack }}
         run: |
           python3 - <<'PY'
           import re
@@ -663,7 +623,7 @@ jobs:
           git diff -U0 mm/vmscan.c kernel/sched/core.c kernel/sched/fair.c | grep -E '^[+-][^+-]' | grep -E 'nr_migrate' || true
 
       - name: Paket 4 (tcp_tw_reuse)
-        if: ${{ inputs.ngk_pack }}
+        if: ${{ inputs.gaming_pack }}
         run: |
           python3 - <<'PY'
           import re
@@ -684,7 +644,7 @@ jobs:
           git diff -U0 net/ipv4 | grep -E '^[+-][^+-]' | grep tw_reuse || true
 
       - name: Paket NGK (fs/pipe, THP, BOE, VM, HRT)
-        if: ${{ inputs.ngk_pack }}
+        if: ${{ inputs.gaming_pack }}
         run: |
           python3 - <<'PY'
           import re
@@ -771,6 +731,7 @@ jobs:
           echo "OK NTSYNC terpasang"
 
       - name: Thermal spoof 15°C + disable thermal throttling
+        if: 
         run: |
           cat > "$RUNNER_TEMP/thermal_spoof.py" <<'PYEOF'
           import re, os
@@ -858,7 +819,7 @@ jobs:
 
       - name: Build kernel
         env:
-          EXTRA_PACK: ${{ inputs.extra_pack }}
+          EXTRA_PACK: ${{ inputs.gaming_pack }}
         run: |
           set -o pipefail
           export PATH="$HOME/neutron/bin:$PATH"
@@ -928,7 +889,7 @@ jobs:
           scripts/config --file out/.config -e UCLAMP_TASK -e UCLAMP_TASK_GROUP
 
           # Pack smooth: SLUB per-cpu partial (alokasi lebih cepat, hanya kalau symbol ada)
-          if [ "${{ inputs.pack3 }}" = "true" ]; then
+          if [ "${{ inputs.gaming_pack }}" = "true" ]; then
             if grep -rqE "^config SLUB_CPU_PARTIAL$" --include='Kconfig*' mm init 2>/dev/null; then
               scripts/config --file out/.config -e SLUB_CPU_PARTIAL
               echo "SLUB_CPU_PARTIAL aktif"
@@ -936,7 +897,7 @@ jobs:
           fi
 
           # RCU callback offload (opsional, toggle rcu_nocb)
-          if [ "${{ inputs.rcu_nocb }}" = "true" ]; then
+          if [ "${{ inputs.gaming_pack }}" = "true" ]; then
             if grep -rqE "^config RCU_NOCB_CPU$" --include='Kconfig*' kernel init 2>/dev/null; then
               scripts/config --file out/.config -e RCU_NOCB_CPU
               echo "RCU_NOCB_CPU aktif"
@@ -957,7 +918,7 @@ jobs:
           fi
 
           # ===== Tuning gaming brutal (semua built-in, tanpa module) =====
-          if [ "${{ inputs.brutal_tuning }}" = "true" ]; then
+          if [ "${{ inputs.gaming_pack }}" = "true" ]; then
             # TCP BBR (v3 dari source) jadi default: ping game lebih stabil
             scripts/config --file out/.config -e TCP_CONG_ADVANCED -e TCP_CONG_BBR \
               -d DEFAULT_CUBIC -d DEFAULT_RENO -e DEFAULT_BBR --set-str DEFAULT_TCP_CONG "bbr"
@@ -994,7 +955,7 @@ jobs:
           fi
 
           # LSE atomics (dipatch runtime lewat alternatives, aman di CPU tanpa LSE)
-          if [ "${{ inputs.lse_atomics }}" = "true" ]; then
+          if [ "${{ inputs.gaming_pack }}" = "true" ]; then
             scripts/config --file out/.config -e ARM64_LSE_ATOMICS -e ARM64_USE_LSE_ATOMICS
           fi
 
@@ -1020,7 +981,7 @@ jobs:
           fi
 
           # RODATA_FULL off
-          if [ "${{ inputs.rodata_off }}" = "true" ]; then
+          if [ "${{ inputs.gaming_pack }}" = "true" ]; then
             scripts/config --file out/.config -d RODATA_FULL_DEFAULT_ENABLED
           fi
 
@@ -1030,7 +991,7 @@ jobs:
           fi
 
           # Paket 4: crypto ARM64 CE/NEON, zram writeback off, autogroup off
-          if [ "${{ inputs.ngk_pack }}" = "true" ]; then
+          if [ "${{ inputs.gaming_pack }}" = "true" ]; then
             scripts/config --file out/.config \
               -e ARM64_CRYPTO -e CRYPTO_AES_ARM64_CE -e CRYPTO_AES_ARM64_CE_BLK \
               -e CRYPTO_SHA2_ARM64_CE -e CRYPTO_CHACHA20_NEON \
@@ -1047,6 +1008,7 @@ jobs:
             fi
           fi
 
+          if [ "" = "true" ]; then
           # Disable thermal throttling governors
           scripts/config --file out/.config \
             -d THERMAL_GOV_STEP_WISE -d THERMAL_GOV_FAIR_SHARE \
@@ -1056,6 +1018,7 @@ jobs:
           scripts/config --file out/.config \
             -e THERMAL -e THERMAL_OF -e THERMAL_WRITABLE_TRIPS 2>/dev/null || true
           echo "Thermal config applied (spoof sudah di-patch di code, tanpa toggle)"
+          fi
 
           # Governor GPU tsukoyomi (fork dari source governor GPU, BUKAN pattern cpufreq/kaelltzyy)
           if [ "${{ inputs.gov_gpu }}" = "tsukoyomi" ]; then
@@ -1122,7 +1085,7 @@ jobs:
           esac
 
           # N8. ARMv8.2-A + LSE (A76/A55 punya LSE; feature di-patch runtime lewat alternatives)
-          if [ "${{ inputs.ngk_pack }}" = "true" ]; then
+          if [ "${{ inputs.gaming_pack }}" = "true" ]; then
             N8F="-march=armv8.2-a+dotprod+fp16+crypto+lse"
             # outline-atomics memanggil helper libgcc yang tidak ada di kernel: matikan kalau didukung
             if echo 'int x;' | clang -x c -c - -o /dev/null $N8F -mno-outline-atomics 2>/dev/null; then
@@ -1132,7 +1095,7 @@ jobs:
           fi
 
           # Polly + inline (dicek dulu, karena tidak semua clang punya Polly)
-          if [ "${{ inputs.polly_inline }}" = "true" ]; then
+          if [ "${{ inputs.gaming_pack }}" = "true" ]; then
             if echo 'int x;' | clang -x c -c - -o /dev/null \
                  -mllvm -polly -mllvm -polly-vectorizer=stripmine 2>/dev/null; then
               KCF="$KCF -mllvm -polly -mllvm -polly-run-dce -mllvm -polly-vectorizer=stripmine"
