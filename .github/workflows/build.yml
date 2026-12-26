@@ -819,14 +819,14 @@ jobs:
           	st = &df->last_status;
           	cur = st->current_frequency;
           	if (!st->total_time || !cur) {
-          		*freq = DEVFREQ_MAX_FREQUENCY;
+          		*freq = ULONG_MAX;
           		return 0;
           	}
 
           	load = st->busy_time * 100 / st->total_time;
           	if (load >= TSUKI_UP_LOAD) {
           		tsuki_hold_until = jiffies + msecs_to_jiffies(TSUKI_HOLD_MS);
-          		*freq = DEVFREQ_MAX_FREQUENCY;
+          		*freq = ULONG_MAX;
           		return 0;
           	}
 
