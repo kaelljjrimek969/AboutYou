@@ -70,21 +70,10 @@ on:
         description: "Oplus Sched Assist (driver procfs mandiri dari repo crown-main). Hanya berguna di ROM ColorOS/Oplus. Tes terpisah"
         type: boolean
         default: false
-      futex_waitv:
-        description: "Backport futex_waitv (Winlator fsync) dari OneFeiFan pad6max. Tes terpisah"
-        type: boolean
-        default: false
       cpuidle_teo:
         description: "cpuidle governor TEO (wakeup lebih responsif, baterai sedikit boros). Tes terpisah"
         type: boolean
         default: false
-      gov_gpu:
-        description: "Fork GPU governor (tsukoyomi) dari kandidat GPU di source (bukan pattern cpufreq/kaelltzyy). Default false = tidak ada fork"
-        type: choice
-        default: "false"
-        options:
-          - "false"
-          - "tsukoyomi"
 
 env:
   KERNEL_NAME: AboutYou-1945
@@ -730,38 +719,6 @@ jobs:
           sed -i '/^endmenu/i config NTSYNC\n\ttristate "NT synchronization primitive emulation"\n\tdefault y\n' drivers/misc/Kconfig
           echo "OK NTSYNC terpasang"
 
-      - name: Cek process_mrelease
-        run: |
-          if grep -q "process_mrelease" mm/oom_kill.c 2>/dev/null; then
-            echo "process_mrelease sudah ada di source (tidak perlu patch)"
-          else
-            echo "::warning::process_mrelease belum ada di source (belum dipatch)"
-          fi
-
-      - name: Backport futex_waitv
-        if: ${{ inputs.futex_waitv }}
-        run: |
-          if grep -rq "sys_futex_waitv" kernel/ 2>/dev/null; then
-            echo "futex_waitv sudah ada, dilewati"; exit 0
-          fi
-          SRC="$RUNNER_TEMP/fw"
-          if ! git clone -q --depth=1 --branch kernel-2026-10-29-r2 \
-               https://github.com/OneFeiFan/gki-kernel-5.10-xiaomi-pad6max "$SRC"; then
-            echo "::warning::futex_waitv: gagal clone sumber patch, dilewati"; exit 0
-          fi
-          mapfile -t P < <(find "$SRC/patches" -type f -iname '*futex*waitv*' | sort)
-          if [ "${#P[@]}" -eq 0 ]; then
-            echo "::warning::futex_waitv: file patch tidak ketemu, dilewati"; exit 0
-          fi
-          printf 'patch: %s\n' "${P[@]}"
-          cat "${P[@]}" > "$RUNNER_TEMP/futex_waitv.patch"
-          # atomik: kalau satu hunk gagal, tidak ada yang berubah
-          if git apply --verbose "$RUNNER_TEMP/futex_waitv.patch"; then
-            echo "OK futex_waitv diterapkan"
-          else
-            echo "::warning::futex_waitv: patch tidak cocok, dilewati"
-          fi
-
       - name: Thermal spoof 15°C + disable thermal throttling
         run: |
           cat > "$RUNNER_TEMP/thermal_spoof.py" <<'PYEOF'
@@ -828,6 +785,99 @@ jobs:
 
           PYEOF
           python3 "$RUNNER_TEMP/thermal_spoof.py"
+
+      - name: Governor GPU tsukoyomi
+        run: |
+          if [ ! -f drivers/devfreq/governor.h ]; then
+            echo "::warning::tsukoyomi: drivers/devfreq tidak ada, dilewati"; exit 0
+          fi
+          cat > drivers/devfreq/governor_tsukoyomi.c <<'CEOF'
+          // SPDX-License-Identifier: GPL-2.0
+          /* tsukoyomi: devfreq GPU governor, naik cepat, turun pelan */
+          #include <linux/devfreq.h>
+          #include <linux/jiffies.h>
+          #include <linux/errno.h>
+          #include <linux/init.h>
+          #include <linux/kernel.h>
+          #include "governor.h"
+
+          #define TSUKI_UP_LOAD 45
+          #define TSUKI_HOLD_MS 100
+          
+          static unsigned long tsuki_hold_until = INITIAL_JIFFIES;
+
+          static int tsuki_target(struct devfreq *df, unsigned long *freq)
+          {
+          	struct devfreq_dev_status *st;
+          	unsigned long cur, load, next;
+          	int err;
+
+          	err = devfreq_update_stats(df);
+          	if (err)
+          		return err;
+
+          	st = &df->last_status;
+          	cur = st->current_frequency;
+          	if (!st->total_time || !cur) {
+          		*freq = DEVFREQ_MAX_FREQUENCY;
+          		return 0;
+          	}
+
+          	load = st->busy_time * 100 / st->total_time;
+          	if (load >= TSUKI_UP_LOAD) {
+          		tsuki_hold_until = jiffies + msecs_to_jiffies(TSUKI_HOLD_MS);
+          		*freq = DEVFREQ_MAX_FREQUENCY;
+          		return 0;
+          	}
+
+          	/* tahan frekuensi sebentar setelah beban tinggi */
+          	if (time_before(jiffies, tsuki_hold_until)) {
+          		*freq = cur;
+          		return 0;
+          	}
+
+          	next = cur / TSUKI_UP_LOAD * load;
+          	/* turun paling banyak 1/16 per interval */
+          	*freq = max(next, cur - cur / 16);
+          	return 0;
+          }
+
+          static int tsuki_event(struct devfreq *df, unsigned int event, void *data)
+          {
+          	switch (event) {
+          	case DEVFREQ_GOV_START:
+          		devfreq_monitor_start(df);
+          		break;
+          	case DEVFREQ_GOV_STOP:
+          		devfreq_monitor_stop(df);
+          		break;
+          	case DEVFREQ_GOV_UPDATE_INTERVAL:
+          		devfreq_update_interval(df, (unsigned int *)data);
+          		break;
+          	case DEVFREQ_GOV_SUSPEND:
+          		devfreq_monitor_suspend(df);
+          		break;
+          	case DEVFREQ_GOV_RESUME:
+          		devfreq_monitor_resume(df);
+          		break;
+          	}
+          	return 0;
+          }
+
+          static struct devfreq_governor tsukoyomi_gov = {
+          	.name = "tsukoyomi",
+          	.get_target_freq = tsuki_target,
+          	.event_handler = tsuki_event,
+          };
+
+          static int __init tsukoyomi_init(void)
+          {
+          	return devfreq_add_governor(&tsukoyomi_gov);
+          }
+          subsys_initcall(tsukoyomi_init);
+          CEOF
+          grep -q governor_tsukoyomi drivers/devfreq/Makefile || echo 'obj-y += governor_tsukoyomi.o' >> drivers/devfreq/Makefile
+          echo "OK governor tsukoyomi ditambahkan"
 
       - name: Info versi kernel
         run: |
@@ -1049,40 +1099,15 @@ jobs:
             -e THERMAL -e THERMAL_OF -e THERMAL_WRITABLE_TRIPS 2>/dev/null || true
           echo "Thermal config applied (spoof sudah di-patch di code, tanpa toggle)"
 
-          # Governor GPU tsukoyomi (fork dari source governor GPU, BUKAN pattern cpufreq/kaelltzyy)
-          if [ "${{ inputs.gov_gpu }}" = "tsukoyomi" ]; then
-            # Cari source governor GPU di lokasi umum (MSM/kgsl, Mali, Exynos, NVIDIA, dll)
-            GPU_SRC=""
-            for d in \
-              "drivers/gpu/drm/msm/kgsl" \
-              "drivers/gpu/arm/mali" \
-              "drivers/gpu/exynos" \
-              "drivers/gpu/nvidia" \
-              "drivers/gpu/drm" \
-              "drivers/gpu"; do
-              for f in "$d"/governor_*.c "$d"/*governor*.c; do
-                if [ -f "$f" ]; then
-                  GPU_SRC="$f"
-                  break 2
-                fi
-              done
-            done
-            if [ -z "$GPU_SRC" ]; then
-              echo "::warning::GPU governor source tidak ditemukan (dilewati, tidak fatal)"
-            else
-              mkdir -p drivers/gpu/tsukoyomi
-              cp "$GPU_SRC" drivers/gpu/tsukoyomi/tsukoyomi.c
-              # Ganti nama governor di file fork menjadi tsukoyomi
-              sed -i 's/\.name = "[^"]*"/.name = "tsukoyomi"/g' drivers/gpu/tsukoyomi/tsukoyomi.c
-              echo "GPU governor tsukoyomi fork dari $GPU_SRC (bukan cpufreq/kaelltzyy)"
-            fi
-          fi
-
           # Nama kernel
           scripts/config --file out/.config --set-str LOCALVERSION "-${KERNEL_LOCALVERSION}"
           scripts/config --file out/.config -d LOCALVERSION_AUTO
 
           make "${MAKE_ARGS[@]}" olddefconfig
+
+          if ! grep -q "^CONFIG_PM_DEVFREQ=y" out/.config; then
+            echo "::warning::CONFIG_PM_DEVFREQ tidak aktif, tsukoyomi tidak ikut ter-compile"
+          fi
 
           if [ "${MULTICOMP_OK:-false}" = "true" ]; then
             if grep -q "^CONFIG_ZRAM_MULTI_COMP=y" out/.config && grep -q "^CONFIG_ZRAM_MEMORY_TRACKING=y" out/.config; then
